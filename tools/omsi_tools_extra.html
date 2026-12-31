@@ -1196,10 +1196,14 @@ align-items: center;
 
             <div id="timetable-download-section_extra" class="tool-content-section section" style="display:none;">
                 <h2>Timetable Download</h2>
-                <p style="font-size:0.9em; margin-bottom:1.5em; opacity: 0.8;">Select a route to view today's scheduled stop times in both directions, or download the full timetable as a CSV file.</p>
+                <p style="font-size:0.9em; margin-bottom:1.5em; opacity: 0.8;">Select a route and operating profile to view the scheduled stop times in both directions, or download that timetable as a CSV file.</p>
                 <div class="subsection">
                     <label for="td-route-select-extra">Route:</label>
                     <select id="td-route-select-extra" class="schedule-generator-input"></select>
+                    <label for="td-profile-select-extra">Operating Profile:</label>
+                    <select id="td-profile-select-extra" class="schedule-generator-input">
+                        <option value="">Today</option>
+                    </select>
                     <button id="td-download-button-extra" class="button secondary" style="margin-left:0.75rem;" disabled>Download as CSV</button>
                 </div>
                 <div id="td-timetable-container-extra" class="subsection" style="margin-top:1.5rem; overflow-x:auto;"></div>
@@ -1738,6 +1742,7 @@ align-items: center;
 	const rsgNewRouteNameInput_el_extra = document.getElementById('rsg-new-route-name-input-extra');
 	const selectStopForDeparturesView_extra = document.getElementById('selectStopForDeparturesView_extra');
 	const tdRouteSelect_el_extra = document.getElementById('td-route-select-extra');
+	const tdProfileSelect_el_extra = document.getElementById('td-profile-select-extra');
 	const tdDownloadButton_el_extra = document.getElementById('td-download-button-extra');
 	const tdTimetableContainer_el_extra = document.getElementById('td-timetable-container-extra');
 	const tdStatusMessage_el_extra = document.getElementById('td-status-message-extra');
@@ -7885,6 +7890,9 @@ const departuresSelect = document.getElementById('selectStopForDeparturesView_ex
     if (tdRouteSelect_el_extra && typeof td_renderTimetable_ExtraPage === 'function') {
         tdRouteSelect_el_extra.addEventListener('change', td_renderTimetable_ExtraPage);
     }
+    if (tdProfileSelect_el_extra) {
+        tdProfileSelect_el_extra.addEventListener('change', () => td_renderTimetable_ExtraPage());
+    }
     if (tdDownloadButton_el_extra && typeof td_downloadTimetableCsv_ExtraPage === 'function') {
         tdDownloadButton_el_extra.addEventListener('click', td_downloadTimetableCsv_ExtraPage);
     }
@@ -10666,6 +10674,7 @@ function refreshTodaysProfiles_ExtraPage() {
     lastCachedProfileDate_extra = null;
     getTodaysActiveProfilesSet_ExtraPage();
     updateCurrentProfileDisplay_ExtraPage();
+    if (tdRouteSelect_el_extra && tdRouteSelect_el_extra.value) td_renderTimetable_ExtraPage();
 }
 
 // Display today's active profiles in the UI
@@ -19592,6 +19601,26 @@ function td_populateRouteSelect_ExtraPage() {
     td_renderTimetable_ExtraPage();
 }
 
+// Rebuilds the profile dropdown for a route and returns the selection ('' means today)
+function td_populateProfileSelect_ExtraPage(routeName, routeEntries) {
+    if (!tdProfileSelect_el_extra) return '';
+    const currentVal = tdProfileSelect_el_extra.value;
+    const listPosition = profile => {
+        const index = RSG_OPERATING_PROFILES_LIST.indexOf(profile);
+        return index === -1 ? RSG_OPERATING_PROFILES_LIST.length : index;
+    };
+    const profiles = [...new Set(routeEntries.flatMap(e => (e.OperatingProfile || '').split(',').map(p => p.trim())))]
+        .filter(Boolean)
+        .sort((a, b) => listPosition(a) - listPosition(b) || a.localeCompare(b));
+
+    const todaysCodes = getOperatingCodesForDate_ExtraPage(new Date(), routeName);
+    tdProfileSelect_el_extra.innerHTML = '';
+    tdProfileSelect_el_extra.add(new Option(`Today (${todaysCodes.join(', ') || 'N/A'})`, ''));
+    profiles.forEach(profile => tdProfileSelect_el_extra.add(new Option(profile, profile)));
+    tdProfileSelect_el_extra.value = profiles.includes(currentVal) ? currentVal : '';
+    return tdProfileSelect_el_extra.value;
+}
+
 function td_renderTimetable_ExtraPage(retryCount = 0) {
     if (!tdRouteSelect_el_extra || !tdTimetableContainer_el_extra || !tdStatusMessage_el_extra) return;
 
@@ -19614,15 +19643,15 @@ function td_renderTimetable_ExtraPage(retryCount = 0) {
         return;
     }
 
-    const todaysActiveProfilesSet = getTodaysActiveProfilesSet_ExtraPage();
-    const routeEntries = liveScheduleForToolsDisplay.filter(e => {
-        if (!e.lineName || e.lineName.toUpperCase() !== selectedRoute.toUpperCase() || !e.tripId) return false;
-        const entryProfiles = (e.OperatingProfile || '').split(',').map(p => p.trim());
-        return entryProfiles.some(p => todaysActiveProfilesSet.has(p));
-    });
+    const allRouteEntries = liveScheduleForToolsDisplay.filter(e =>
+        e.lineName && e.lineName.toUpperCase() === selectedRoute.toUpperCase() && e.tripId);
+    const selectedProfile = td_populateProfileSelect_ExtraPage(selectedRoute, allRouteEntries);
+    const wantedProfiles = new Set(selectedProfile ? [selectedProfile] : getOperatingCodesForDate_ExtraPage(new Date(), selectedRoute));
+    const routeEntries = allRouteEntries.filter(e =>
+        (e.OperatingProfile || '').split(',').some(p => wantedProfiles.has(p.trim())));
 
     if (routeEntries.length === 0) {
-        tdStatusMessage_el_extra.textContent = `No scheduled trips found for route "${selectedRoute}" today.`;
+        tdStatusMessage_el_extra.textContent = `No scheduled trips found for route "${selectedRoute}" ${selectedProfile ? `on profile "${selectedProfile}"` : 'today'}.`;
         return;
     }
 
@@ -19786,7 +19815,8 @@ function td_downloadTimetableCsv_ExtraPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `Timetable_${(selectedRoute || 'route').replace(/[^a-z0-9]/gi, '_')}.csv`;
+    const profileName = (tdProfileSelect_el_extra && tdProfileSelect_el_extra.value) || getYYYYMMDD_ExtraPage();
+    link.download = `Timetable_${(selectedRoute || 'route').replace(/[^a-z0-9]/gi, '_')}_${profileName.replace(/[^a-z0-9-]/gi, '_')}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

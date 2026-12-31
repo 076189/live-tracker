@@ -808,33 +808,30 @@ align-items: center;
                         </div>
                     </div>
 
-                    <div class="form-grid" style="grid-template-columns: 1fr 1fr; gap:0.75rem; margin-top:0.75rem;">
-                        <div>
-                            <label for="vehicleAllocCommonTextarea_extra">Common Vehicles (one per line: Fleet Number, then Tab, then Registration - pastes straight from Excel):</label>
-                            <textarea id="vehicleAllocCommonTextarea_extra" class="schedule-generator-input" rows="10" style="width:100%; font-family:monospace;" placeholder="39213	BN61 MWM
-39214	BN61 MWN"></textarea>
-                        </div>
-                        <div>
-                            <label for="vehicleAllocRareTextarea_extra">Rare Vehicles (one per line, same format):</label>
-                            <textarea id="vehicleAllocRareTextarea_extra" class="schedule-generator-input" rows="10" style="width:100%; font-family:monospace;" placeholder="39301	BN61 MXA"></textarea>
-                        </div>
-                    </div>
-
                     <div style="margin-top:0.75rem; border-left:4px solid #4CDBE6; padding-left:0.75rem;">
-                        <h4 style="margin:0 0 0.4rem 0;">Split Garage Allocations (optional, up to 3)</h4>
-                        <p style="font-size:0.9em; opacity:0.8; margin:0 0 0.5rem 0;">Enter each garage's vehicles, then choose which garage works each running number. Running numbers left on Default use the Common and Rare lists above.</p>
+                        <h4 style="margin:0 0 0.4rem 0;">Garage Allocations</h4>
+                        <p style="font-size:0.9em; opacity:0.8; margin:0 0 0.5rem 0;">One vehicle per line: Fleet Number, then Tab, then Registration (pastes straight from Excel). Running numbers belong to Garage 1 unless you move them to Garage 2 or 3.</p>
                         <div style="display:flex; flex-wrap:wrap; gap:0.75rem;">
                             <div style="flex:1 1 220px;">
                                 <input type="text" id="vehicleAllocGarageName1_extra" class="schedule-generator-input" placeholder="Garage 1 name">
-                                <textarea id="vehicleAllocGarageVehicles1_extra" class="schedule-generator-input" rows="6" style="width:100%; font-family:monospace;" placeholder="Fleet Number, Tab, Registration" aria-label="Garage 1 vehicles"></textarea>
+                                <label for="vehicleAllocCommonTextarea_extra">Common Vehicles</label>
+                                <textarea id="vehicleAllocCommonTextarea_extra" class="schedule-generator-input" rows="8" style="width:100%; font-family:monospace;" placeholder="39213	BN61 MWM"></textarea>
+                                <label for="vehicleAllocRareTextarea_extra">Rare Vehicles</label>
+                                <textarea id="vehicleAllocRareTextarea_extra" class="schedule-generator-input" rows="4" style="width:100%; font-family:monospace;" placeholder="39301	BN61 MXA"></textarea>
                             </div>
                             <div style="flex:1 1 220px;">
                                 <input type="text" id="vehicleAllocGarageName2_extra" class="schedule-generator-input" placeholder="Garage 2 name">
-                                <textarea id="vehicleAllocGarageVehicles2_extra" class="schedule-generator-input" rows="6" style="width:100%; font-family:monospace;" placeholder="Fleet Number, Tab, Registration" aria-label="Garage 2 vehicles"></textarea>
+                                <label for="vehicleAllocGarageVehicles2_extra">Common Vehicles</label>
+                                <textarea id="vehicleAllocGarageVehicles2_extra" class="schedule-generator-input" rows="8" style="width:100%; font-family:monospace;"></textarea>
+                                <label for="vehicleAllocGarageRare2_extra">Rare Vehicles</label>
+                                <textarea id="vehicleAllocGarageRare2_extra" class="schedule-generator-input" rows="4" style="width:100%; font-family:monospace;"></textarea>
                             </div>
                             <div style="flex:1 1 220px;">
                                 <input type="text" id="vehicleAllocGarageName3_extra" class="schedule-generator-input" placeholder="Garage 3 name">
-                                <textarea id="vehicleAllocGarageVehicles3_extra" class="schedule-generator-input" rows="6" style="width:100%; font-family:monospace;" placeholder="Fleet Number, Tab, Registration" aria-label="Garage 3 vehicles"></textarea>
+                                <label for="vehicleAllocGarageVehicles3_extra">Common Vehicles</label>
+                                <textarea id="vehicleAllocGarageVehicles3_extra" class="schedule-generator-input" rows="8" style="width:100%; font-family:monospace;"></textarea>
+                                <label for="vehicleAllocGarageRare3_extra">Rare Vehicles</label>
+                                <textarea id="vehicleAllocGarageRare3_extra" class="schedule-generator-input" rows="4" style="width:100%; font-family:monospace;"></textarea>
                             </div>
                         </div>
                         <label style="display:block; margin-top:0.5rem;">Running Numbers (first - last departure shown):</label>
@@ -3723,7 +3720,8 @@ function updateSubRunningCurrentVehicle_ExtraPage() {
     if (!currentVehicle) {
         const activeRouteAlloc = vehicleAllocationData_extra[routeKey] || {};
         const garage = Object.values(activeRouteAlloc.garages || {}).find(g => (g.runningNumbers || []).includes(runningNumber));
-        const commonList = garage && (garage.vehicles || []).length > 0 ? garage.vehicles : (Array.isArray(activeRouteAlloc.commonVehicles) ? activeRouteAlloc.commonVehicles : []);
+        const garageList = garage ? ((garage.vehicles || []).length ? garage.vehicles : (garage.rareVehicles || [])) : [];
+        const commonList = garageList.length > 0 ? garageList : (Array.isArray(activeRouteAlloc.commonVehicles) ? activeRouteAlloc.commonVehicles : []);
         if (commonList.length > 0) {
             let hash = 0;
             for (let i = 0; i < runningNumber.length; i++) {
@@ -3820,7 +3818,7 @@ function populateVehicleAllocFormForRoute_ExtraPage() {
 }
 
 function getAllGarageVehicles_ExtraPage(alloc) {
-    return Object.values((alloc && alloc.garages) || {}).flatMap(garage => garage.vehicles || []);
+    return Object.values((alloc && alloc.garages) || {}).flatMap(garage => [...(garage.vehicles || []), ...(garage.rareVehicles || [])]);
 }
 
 function getRunningNumberTimes_ExtraPage(routeKey) {
@@ -3843,10 +3841,13 @@ function getRunningNumberTimes_ExtraPage(routeKey) {
 
 function populateGarageAllocations_ExtraPage(routeKey, alloc) {
     const garages = (alloc && alloc.garages) || {};
+    // Garage 1's vehicles are the route's commonVehicles/rareVehicles, filled in by the caller
     [1, 2, 3].forEach(slot => {
         const garage = garages[`g${slot}`] || {};
         document.getElementById(`vehicleAllocGarageName${slot}_extra`).value = garage.name || '';
+        if (slot === 1) return;
         document.getElementById(`vehicleAllocGarageVehicles${slot}_extra`).value = vehiclesToTextareaValue_ExtraPage(garage.vehicles);
+        document.getElementById(`vehicleAllocGarageRare${slot}_extra`).value = vehiclesToTextareaValue_ExtraPage(garage.rareVehicles);
     });
     renderGarageRunningList_ExtraPage(routeKey, garages);
 }
@@ -3862,9 +3863,9 @@ function renderGarageRunningList_ExtraPage(routeKey, garages) {
         (garage.runningNumbers || []).forEach(runningNumber => assigned.set(runningNumber, `g${slot}`));
         // Keep the dropdown labels in step with the garage names as they're typed
         nameInput.oninput = () => garageSelects.forEach(select => {
-            select.options[slot].textContent = nameInput.value.trim() || `Garage ${slot}`;
+            select.options[slot - 1].textContent = nameInput.value.trim() || `Garage ${slot}`;
         });
-        return { key: `g${slot}`, label: garage.name || `Garage ${slot}` };
+        return { key: slot === 1 ? '' : `g${slot}`, label: garage.name || `Garage ${slot}` };
     });
 
     list.innerHTML = '';
@@ -3880,7 +3881,6 @@ function renderGarageRunningList_ExtraPage(routeKey, garages) {
         select.className = 'schedule-generator-input';
         select.style.cssText = 'width:auto; margin:0;';
         select.dataset.runningNumber = runningNumber;
-        select.add(new Option('Default', ''));
         slots.forEach(slot => select.add(new Option(slot.label, slot.key)));
         select.value = assigned.get(runningNumber) || '';
         garageSelects.push(select);
@@ -3895,11 +3895,14 @@ function renderGarageRunningList_ExtraPage(routeKey, garages) {
 function readGarageAllocations_ExtraPage() {
     const garages = {};
     const selects = Array.from(document.querySelectorAll('#vehicleAllocGarageRunningList_extra select'));
-    [1, 2, 3].forEach(slot => {
+    const firstName = document.getElementById('vehicleAllocGarageName1_extra').value.trim();
+    if (firstName) garages.g1 = { name: firstName };
+    [2, 3].forEach(slot => {
         const name = document.getElementById(`vehicleAllocGarageName${slot}_extra`).value.trim();
         const vehicles = parseVehicleTextareaValue_ExtraPage(document.getElementById(`vehicleAllocGarageVehicles${slot}_extra`).value);
+        const rareVehicles = parseVehicleTextareaValue_ExtraPage(document.getElementById(`vehicleAllocGarageRare${slot}_extra`).value);
         const runningNumbers = selects.filter(s => s.value === `g${slot}`).map(s => s.dataset.runningNumber);
-        if (name || vehicles.length || runningNumbers.length) garages[`g${slot}`] = { name, vehicles, runningNumbers };
+        if (name || vehicles.length || rareVehicles.length || runningNumbers.length) garages[`g${slot}`] = { name, vehicles, rareVehicles, runningNumbers };
     });
     return garages;
 }
@@ -3925,7 +3928,7 @@ function renderVehicleAllocationsList_ExtraPage() {
         li.style.cssText = 'display:flex; justify-content:space-between; align-items:center; padding:0.5rem; border-bottom:1px solid rgba(127,140,141,0.2);';
         li.innerHTML = `
             <span><strong>${routeName}</strong>
-                <small style="opacity:0.8;"> &mdash; ${commonCount} common, ${rareCount} rare (emergency only), ${subCount} sub${Object.entries(alloc.garages || {}).map(([key, g]) => `, ${g.name || key.replace('g', 'Garage ')}: ${(g.vehicles || []).length}`).join('')}</small>
+                <small style="opacity:0.8;"> &mdash; ${(alloc.garages && alloc.garages.g1 && alloc.garages.g1.name) || 'Garage 1'}: ${commonCount} common, ${rareCount} rare${['g2', 'g3'].filter(key => alloc.garages && alloc.garages[key]).map(key => `; ${alloc.garages[key].name || key.replace('g', 'Garage ')}: ${(alloc.garages[key].vehicles || []).length} common, ${(alloc.garages[key].rareVehicles || []).length} rare`).join('')}; ${subCount} sub</small>
             </span>
             <button type="button" class="button small-action secondary" data-delete-route="${routeName}">Delete</button>
         `;
@@ -3965,8 +3968,8 @@ async function handleSaveVehicleAllocation_ExtraPage() {
         vehicleAllocationData_extra[routeKey] = allocation;
         renderVehicleAllocationsList_ExtraPage();
         vehicleAllocationStatusMessage_el_extra.textContent = `Saved ${allocation.commonVehicles.length} common, ${allocation.rareVehicles.length} rare and ${allocation.subVehicles.length} sub vehicle(s) for route ${routeName}.`;
-        Object.entries(allocation.garages).forEach(([key, g]) => {
-            vehicleAllocationStatusMessage_el_extra.textContent += ` ${g.name || key.replace('g', 'Garage ')}: ${g.vehicles.length} vehicle(s), ${g.runningNumbers.length} running number(s).`;
+        Object.entries(allocation.garages).filter(([key]) => key !== 'g1').forEach(([key, g]) => {
+            vehicleAllocationStatusMessage_el_extra.textContent += ` ${g.name || key.replace('g', 'Garage ')}: ${g.vehicles.length} common, ${g.rareVehicles.length} rare, ${g.runningNumbers.length} running number(s).`;
         });
         vehicleAllocationStatusMessage_el_extra.style.color = '#2ecc71';
         setTimeout(() => { if (vehicleAllocationStatusMessage_el_extra) vehicleAllocationStatusMessage_el_extra.textContent = ''; }, 3000);

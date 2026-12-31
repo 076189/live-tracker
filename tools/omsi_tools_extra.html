@@ -1632,6 +1632,7 @@ align-items: center;
     let todaysActiveProfiles_extra = []; // PERFORMANCE [Ryan - 02/10/26 - 16:29:17]: Cache today's active profiles to avoid recalculating in every filter
     let todaysActiveProfilesSet_extra = new Set();
     let lastCachedProfileDate_extra = null;
+    let profileDisplayDate_extra = null;
     let currentWorkingSchedule_extra = []; // NOTE [Ryan - 02/10/26 - 16:31:32]: This will be populated by flattening the new structure on load
     let closedStopIDs_extra = [];
     let globalCustomRouteColours_extra = {};
@@ -2477,7 +2478,32 @@ function setupFirebaseListeners_ExtraPage() {
             }));
         } catch (e) { console.warn("[RSG Drafts Listener] Setup failed:", e); }
 
+        // Listeners for the data behind today's operating profile
+        const watchProfileData = (path, applySnapshot) => {
+            try {
+                firebaseListenerUnsubscribers_extra.push(dbOnValue(dbRef(database, path), (snapshot) => {
+                    applySnapshot(snapshot);
+                    refreshTodaysProfiles_ExtraPage();
+                }, (error) => console.error(`[Profile Listener ${path}] Error:`, error)));
+            } catch (e) { console.warn(`[Profile Listener ${path}] Setup failed:`, e); }
+        };
+        watchProfileData(FB_PATH_OPERATIONAL_OVERRIDES, (snapshot) => {
+            operationalOverrides_data = snapshot.exists() ? snapshot.val() || {} : {};
+        });
+        watchProfileData(FB_PATH_SCHOOL_HOLIDAYS, (snapshot) => {
+            schoolHolidayDateRanges_extra = snapshot.exists() ? snapshot.val() : DEFAULT_SCHOOL_HOLIDAY_RANGES;
+        });
+        watchProfileData(FB_PATH_EDITABLE_OP_PROFILES, (snapshot) => {
+            if (snapshot.exists()) RSG_OPERATING_PROFILES_LIST = snapshot.val();
+        });
+
         console.log("Real-time Firebase listeners set up for Extra Tools page. Total listeners:", firebaseListenerUnsubscribers_extra.length);
+
+        // Polling the date (rather than one timeout to midnight) still works after the device sleeps
+        const dateRolloverTimer = setInterval(() => {
+            if (getYYYYMMDD_ExtraPage() !== profileDisplayDate_extra) refreshTodaysProfiles_ExtraPage();
+        }, 30 * 1000);
+        firebaseListenerUnsubscribers_extra.push(() => clearInterval(dateRolloverTimer));
     } catch (error) {
         console.error("FATAL ERROR in setupFirebaseListeners_ExtraPage:", error);
     }
@@ -2538,6 +2564,7 @@ async function rebuildScheduleFromRsgConfigs_ExtraPage() {
         if (currentUser_extra) { // Only if logged in
             console.log('[SCHEDULE BUILD] Calling scheduleDependentRender_ExtraPage');
             scheduleDependentRender_ExtraPage();
+            updateCurrentProfileDisplay_ExtraPage();
             console.log('[SCHEDULE BUILD] Done!');
         }
     } catch (error) {
@@ -10025,7 +10052,7 @@ async function dpo_applyOverrideToRoutes_ExtraPage() {
                 return;
             }
 
-            let dateOverrides = operationalOverrides_data[selectedDate] || {};
+            const dateOverrides = { ...operationalOverrides_data[selectedDate] };
             let changesMade = false;
 
             routesToApplyTo.forEach(routeName => {
@@ -10527,9 +10554,9 @@ function isStandStop_ExtraPage(stopID) {
         function getYYYYMMDD_ExtraPage(dateSource) { const d = dateSource ? new Date(dateSource) : new Date(); const year = d.getFullYear(); const month = String(d.getMonth() + 1).padStart(2, '0'); const day = String(d.getDate()).padStart(2, '0'); return `${year}-${month}-${day}`; }
         function formatDateToDDMonthYYYY_ExtraPage(dateStringYYYYMMDD) { if (!dateStringYYYYMMDD || !/^\d{4}-\d{2}-\d{2}$/.test(dateStringYYYYMMDD)) return "Invalid Date"; const [year, month, day] = dateStringYYYYMMDD.split('-'); const dateObj = new Date(year, month - 1, day); const options = { day: '2-digit', month: 'long', year: 'numeric' }; return dateObj.toLocaleDateString('en-GB', options); }
         function getUniqueStopsFromSchedule_ExtraPage() { if (!currentWorkingSchedule_extra || currentWorkingSchedule_extra.length === 0) return []; const stopsMap = new Map(); currentWorkingSchedule_extra.forEach(entry => { if (entry.stopID && !stopsMap.has(entry.stopID.toUpperCase())) { stopsMap.set(entry.stopID.toUpperCase(), { stopID: entry.stopID, stopName: entry.stopName || "Unknown Name", direction: entry.direction || "No Direction" }); } }); return Array.from(stopsMap.values()).sort((a,b)=>(String(a.stopName||"").toLowerCase()).localeCompare(String(b.stopName||"").toLowerCase())); }
-        function parseLineName_ExtraPage(lineNameStr) { const name = String(lineNameStr || "").toUpperCase().trim(); const numericPrefixRegex = new RegExp(/^(\d+)([A-Z]*)$/); const alphaNumericRegex = new RegExp(/^([A-Z]+)(\d+)?([A-Z]*)$/); const numericPrefixMatch = name.match(numericPrefixRegex); if (numericPrefixMatch) return { type: 'numeric', number: parseInt(numericPrefixMatch[1], 10), suffix: numericPrefixMatch[2] || '', original: name }; const alphaNumericMatch = name.match(alphaNumericRegex); if (alphaNumericMatch) return { type: 'alpha', prefix: alphaNumericMatch[1], number: alphaNumericMatch[2] ? parseInt(alphaNumericMatch[2], 10) : null, suffix: alphaNumericMatch[3] || '', original: name }; return { type: 'other', original: name }; }
-        
-	function compareLineNames_ExtraPage(lineAStr, lineBStr) { const parsedA = parseLineName_ExtraPage(lineAStr); const parsedB = parseLineName_ExtraPage(lineBStr); if (parsedA.type === 'numeric' && parsedB.type === 'alpha') return -1; if (parsedA.type === 'alpha' && parsedB.type === 'numeric') return 1; if (parsedA.type === 'numeric' && parsedB.type === 'numeric') { if (parsedA.number < parsedB.number) return -1; if (parsedA.number > parsedB.number) return 1; return parsedA.suffix.localeCompare(parsedB.suffix); } if (parsedA.type === 'alpha' && parsedB.type === 'alpha') { const prefixCompare = parsedA.prefix.localeCompare(parsedB.prefix); if (prefixCompare !== 0) return prefixCompare; if (parsedA.number === null && parsedB.number !== null) return -1; if (parsedA.number !== null && parsedB.number === null) return 1; if (parsedA.number !== null && parsedB.number !== null) { if (parsedA.number < parsedB.number) return -1; if (parsedA.number > parsedB.number) return 1; } return parsedA.suffix.localeCompare(parsedB.suffix); } if (parsedA.type !== 'other' && parsedB.type === 'other') return -1; if (parsedA.type === 'other' && parsedB.type !== 'other') return 1; return (parsedA.original || "").localeCompare(parsedB.original || ""); }
+        function compareLineNames_ExtraPage(lineAStr, lineBStr) {
+            return String(lineAStr || "").trim().localeCompare(String(lineBStr || "").trim(), 'en-GB', { numeric: true, sensitivity: 'base' });
+        }
         const DEFAULT_ROUTE_COLOUR_TOOLS_extra = "#73809C"; // Default fallback color for routes
         const NIGHT_BUS_BLUE_COLOR_extra = "#4CDBE6"; // Explicit color for N-Routes and 24hr services if no custom override
         const initialRouteColourMapForTools_extra = {}; // This can remain empty if all custom colors are Firebase-driven
@@ -10635,6 +10662,12 @@ function getTodaysActiveProfilesSet_ExtraPage() {
     return todaysActiveProfilesSet_extra;
 }
 
+function refreshTodaysProfiles_ExtraPage() {
+    lastCachedProfileDate_extra = null;
+    getTodaysActiveProfilesSet_ExtraPage();
+    updateCurrentProfileDisplay_ExtraPage();
+}
+
 // Display today's active profiles in the UI
 function updateTodaysProfilesDisplay() {
     const displayEl = document.getElementById('todaysProfilesDisplay_extra');
@@ -10703,6 +10736,7 @@ function updateTodaysProfilesDisplay() {
 async function updateCurrentProfileDisplay_ExtraPage() {
             const now = new Date();
             const todayDateString = getYYYYMMDD_ExtraPage(now);
+            profileDisplayDate_extra = todayDateString;
             let displayHtml = "";
             let displayLabel = "Today's Operating Profile:";
 
@@ -10734,6 +10768,9 @@ async function updateCurrentProfileDisplay_ExtraPage() {
                 }
             });
 
+            // Overrides saved for today are shown even if the route has no loaded schedule
+            Object.keys(operationalOverrides_data[todayDateString] || {}).forEach(routeName => allRoutesWithSchedules.add(routeName));
+
             // Iterate through each unique route to get its specific effective profile for today
             allRoutesWithSchedules.forEach(routeName => {
                 // Get the effective profiles for this specific route on this specific date
@@ -10757,7 +10794,7 @@ async function updateCurrentProfileDisplay_ExtraPage() {
                 const sortedCustomProfileStrings = Array.from(customProfileRoutes.keys()).sort();
 
                 sortedCustomProfileStrings.forEach(profileString => {
-                    const routesForThisProfile = Array.from(customProfileRoutes.get(profileString)).sort(); // Sort routes alphabetically
+                    const routesForThisProfile = Array.from(customProfileRoutes.get(profileString)).sort(compareLineNames_ExtraPage);
                     customRouteLines.push(`${routesForThisProfile.join(', ')}: <strong style="color:#f1c40f;">${profileString}</strong>`);
                 });
 

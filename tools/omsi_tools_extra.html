@@ -16133,6 +16133,17 @@ async function rsg_handleAddGeneratedToWorkingSchedule_ExtraPage() {
     let newEntriesCount = rsg_generatedPreviewEntries_extra.length;
     let operationPerformed = false;
     const entriesToAdd = JSON.parse(JSON.stringify(rsg_generatedPreviewEntries_extra));
+    // Start from what's live for this route, so timetables without a saved RSG config aren't lost
+    try {
+        const { database, dbGet, dbRef } = window.firebaseOMSI;
+        const liveSnap = await dbGet(dbRef(database, `${FB_PATH_SCHEDULES_BY_ROUTE}/${sanitizeFirebaseKey(targetRouteName)}`));
+        currentWorkingSchedule_extra = currentWorkingSchedule_extra
+            .filter(e => !(e.lineName && e.lineName.toUpperCase() === targetRouteName))
+            .concat(flattenRouteSchedule_ExtraPage(liveSnap.val()));
+    } catch (error) {
+        if (rsgStatusMessage_el_extra) rsgStatusMessage_el_extra.textContent = `Could not read the live route, so nothing was changed: ${error.message}`;
+        return;
+    }
     const previousStopIDs = currentWorkingSchedule_extra
         .filter(e => e.stopID && e.lineName && e.lineName.toUpperCase() === targetRouteName)
         .map(e => e.stopID);

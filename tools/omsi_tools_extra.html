@@ -2501,13 +2501,22 @@ function stopProfileAndScheduleWatchers_ExtraPage() {
 }
 
 // Switching tools drops these listeners, so they are attached again whenever Scheduled Tasks is opened
+// Stays connected across section changes, so reopening the list doesn't download it all again
 function watchScheduledTasks_ExtraPage() {
     const { database, dbOnValue, dbRef } = window.firebaseOMSI;
+    let renderTimer = null;
+    const renderIfVisible = () => {
+        clearTimeout(renderTimer);
+        renderTimer = setTimeout(() => {
+            const section = document.getElementById('scheduled-route-updates-section_extra');
+            if (section && section.style.display !== 'none') renderScheduledUpdatesList_ExtraPage();
+        }, 300);
+    };
     const watch = (path, applySnapshot) => {
         try {
-            firebaseListenerUnsubscribers_extra.push(dbOnValue(dbRef(database, path), (snapshot) => {
+            profileWatcherCleanups_extra.push(dbOnValue(dbRef(database, path), (snapshot) => {
                 applySnapshot(snapshot.exists() ? snapshot.val() || {} : {});
-                renderScheduledUpdatesList_ExtraPage();
+                renderIfVisible();
             }, (error) => console.error(`[SRU Listener ${path}] Error:`, error)));
         } catch (e) { console.warn(`[SRU Listener ${path}] Setup failed:`, e); }
     };
@@ -18385,7 +18394,6 @@ function rsg_openCopyFromModal_ExtraPage() {
         } else if (sectionId === 'timetable-download-section_extra') {
             if (typeof td_populateRouteSelect_ExtraPage === 'function') td_populateRouteSelect_ExtraPage();
         } else if (sectionId === 'scheduled-route-updates-section_extra') {
-            watchScheduledTasks_ExtraPage();
             if (typeof loadAndDisplayScheduledUpdates_ExtraPage === 'function') loadAndDisplayScheduledUpdates_ExtraPage();
         } else if (sectionId === 'scheduled-route-deletion-section_extra') {
             if (typeof srd_populateRouteSelect_ExtraPage === 'function') srd_populateRouteSelect_ExtraPage();

@@ -2364,7 +2364,125 @@ function startLiveScheduleListener_ExtraPage() {
     }, (error) => console.error("[Master Stop List LIVE Data Listener] Error:", error));
 }
 
+// Phones run out of memory holding every route's live schedule at once, so they fetch one route at a time
+function isPhone_ExtraPage() {
+    return window.innerWidth <= 768;
+}
+
+let phoneScheduleToken_extra = 0; // Bumped by each new load so that older ones give up
+
+async function fetchLiveRouteKeys_ExtraPage() {
+    const { database, auth } = window.firebaseOMSI;
+    // The SDK has no shallow read, so list the route names over REST without downloading their schedules
+    const idToken = await auth.currentUser.getIdToken();
+    const response = await fetch(`${database.app.options.databaseURL}${FB_PATH_SCHEDULES_BY_ROUTE}.json?shallow=true&auth=${idToken}`);
+    if (!response.ok) throw new Error(`Route list request failed (${response.status})`);
+    return Object.keys(await response.json() || {}).sort(compareLineNames_ExtraPage);
+}
+
+async function fetchLiveRouteEntries_ExtraPage(routeKey) {
+    const { database, dbGet, dbRef } = window.firebaseOMSI;
+    const snapshot = await dbGet(dbRef(database, `${FB_PATH_SCHEDULES_BY_ROUTE}/${routeKey}`));
+    return flattenRouteSchedule_ExtraPage(snapshot.val());
+}
+
+// Returns false if a newer load took over part way through
+async function forEachLiveRoute_ExtraPage(token, handleEntries, onProgress) {
+    const routeKeys = await fetchLiveRouteKeys_ExtraPage();
+    const BATCH_SIZE = 3;
+    for (let i = 0; i < routeKeys.length; i += BATCH_SIZE) {
+        if (token !== phoneScheduleToken_extra) return false;
+        if (onProgress) onProgress(i, routeKeys.length);
+        await Promise.all(routeKeys.slice(i, i + BATCH_SIZE).map(async key => handleEntries(await fetchLiveRouteEntries_ExtraPage(key))));
+    }
+    return token === phoneScheduleToken_extra;
+}
+
+async function loadPhoneTimetableRoutes_ExtraPage() {
+    const token = ++phoneScheduleToken_extra;
+    const currentVal = tdRouteSelect_el_extra.value;
+    tdStatusMessage_el_extra.textContent = 'Loading routes...';
+    try {
+        const routeKeys = await fetchLiveRouteKeys_ExtraPage();
+        if (token !== phoneScheduleToken_extra) return;
+        tdRouteSelect_el_extra.innerHTML = '<option value="">-- Select Route --</option>';
+        routeKeys.forEach(key => tdRouteSelect_el_extra.add(new Option(key, key)));
+        if (routeKeys.includes(currentVal)) tdRouteSelect_el_extra.value = currentVal;
+        await loadPhoneTimetableRoute_ExtraPage();
+    } catch (error) {
+        console.error('[PHONE SCHEDULE] Could not load routes:', error);
+        tdStatusMessage_el_extra.textContent = 'Could not load routes. Check your connection and try again.';
+    }
+}
+
+async function loadPhoneTimetableRoute_ExtraPage() {
+    const token = ++phoneScheduleToken_extra;
+    const routeKey = tdRouteSelect_el_extra.value;
+    liveScheduleForToolsDisplay = [];
+    td_renderTimetable_ExtraPage();
+    if (!routeKey) return;
+    tdStatusMessage_el_extra.textContent = 'Loading timetable...';
+    try {
+        const entries = await fetchLiveRouteEntries_ExtraPage(routeKey);
+        if (token !== phoneScheduleToken_extra) return;
+        liveScheduleForToolsDisplay = entries;
+        td_renderTimetable_ExtraPage();
+    } catch (error) {
+        console.error('[PHONE SCHEDULE] Could not load route:', error);
+        tdStatusMessage_el_extra.textContent = 'Could not load this route. Check your connection and try again.';
+    }
+}
+
+async function loadPhoneDepartures_ExtraPage() {
+    const token = ++phoneScheduleToken_extra;
+    const stopID = selectStopForDeparturesView_extra.value;
+    const listEl = document.getElementById('stopDeparturesList_extra');
+    const messageEl = document.getElementById('noDeparturesForStopMessage_extra');
+    liveScheduleForToolsDisplay = [];
+    displayDeparturesForSelectedStop_ExtraPage();
+    if (!stopID) return;
+    messageEl.textContent = 'Loading departures...';
+    try {
+        const stopEntries = [];
+        const finished = await forEachLiveRoute_ExtraPage(token,
+            entries => entries.forEach(e => {
+                if (e.stopID && e.stopID.toUpperCase() === stopID.toUpperCase()) stopEntries.push(e);
+            }),
+            (done, total) => {
+                listEl.innerHTML = '';
+                messageEl.style.display = 'block';
+                messageEl.textContent = `Loading departures... checked ${done} of ${total} routes.`;
+            });
+        if (!finished) return;
+        liveScheduleForToolsDisplay = stopEntries;
+        displayDeparturesForSelectedStop_ExtraPage();
+    } catch (error) {
+        console.error('[PHONE SCHEDULE] Could not load departures:', error);
+        messageEl.textContent = 'Could not load departures. Check your connection and try again.';
+    }
+}
+
+async function loadPhoneStopRoutes_ExtraPage() {
+    const token = ++phoneScheduleToken_extra;
+    const servingRoutes = new Map();
+    try {
+        const finished = await forEachLiveRoute_ExtraPage(token, entries => entries.forEach(e => {
+            if (!e.stopID || !e.lineName) return;
+            if (!servingRoutes.has(e.stopID)) servingRoutes.set(e.stopID, new Set());
+            servingRoutes.get(e.stopID).add(e.lineName);
+        }));
+        if (!finished) return;
+        stopToServingRoutesMap_extra = servingRoutes;
+        if (document.getElementById('stop-manager-tool-section_extra').style.display !== 'none') {
+            populateMasterStopList_ExtraPage();
+        }
+    } catch (error) {
+        console.error('[PHONE SCHEDULE] Could not load the routes serving each stop:', error);
+    }
+}
+
 function stopProfileAndScheduleWatchers_ExtraPage() {
+    phoneScheduleToken_extra++;
     profileWatcherCleanups_extra.forEach(cleanup => cleanup());
     profileWatcherCleanups_extra = [];
     if (liveScheduleUnsubscribe_extra) liveScheduleUnsubscribe_extra();
@@ -2396,11 +2514,7 @@ function setupFirebaseListeners_ExtraPage() {
 
         try {
             stopProfileAndScheduleWatchers_ExtraPage();
-            const liveScheduleNeeded = window.innerWidth > 768 || LIVE_SCHEDULE_SECTIONS_EXTRA.some(id => {
-                const section = document.getElementById(id);
-                return section && section.style.display !== 'none';
-            });
-            if (liveScheduleNeeded) startLiveScheduleListener_ExtraPage();
+            if (!isPhone_ExtraPage()) startLiveScheduleListener_ExtraPage();
         } catch (e) { console.warn("[Live Schedule Listener] Setup failed:", e); }
 
         // Listener for RSG Configurations
@@ -2600,6 +2714,20 @@ async function rebuildScheduleFromRsgConfigs_ExtraPage() {
     }
 }
 
+function flattenRouteSchedule_ExtraPage(routeData) {
+    const entries = [];
+    if (!routeData || typeof routeData !== 'object') return entries;
+    Object.values(routeData).forEach(profileData => {
+        if (!profileData || typeof profileData !== 'object') return;
+        Object.values(profileData).forEach(destData => {
+            if (destData && Array.isArray(destData.entries)) {
+                destData.entries.forEach(entry => { if (entry) entries.push(entry); });
+            }
+        });
+    });
+    return entries;
+}
+
 // Flattening the entire system's live schedule (every route/profile/destination/entry) in one
 // synchronous nested-loop pass can block the main thread long enough on phones for the browser
 // to kill/reload the tab. Process route-by-route and yield between chunks to stay responsive.
@@ -2620,22 +2748,7 @@ async function processLiveScheduleSnapshot_ExtraPage(snapshot) {
 
             routeKeys.slice(i, i + CHUNK_SIZE).forEach((routeKey, idx) => {
                 try {
-                    const routeData = schedulesByRoute[routeKey];
-                    if (!routeData || typeof routeData !== 'object') return;
-                    for (const profileKey in routeData) {
-                        if (!Object.hasOwnProperty.call(routeData, profileKey)) continue;
-                        const profileData = routeData[profileKey];
-                        if (!profileData || typeof profileData !== 'object') continue;
-                        for (const destKey in profileData) {
-                            if (!Object.hasOwnProperty.call(profileData, destKey)) continue;
-                            const destData = profileData[destKey];
-                            if (destData && Array.isArray(destData.entries)) {
-                                destData.entries.forEach(entry => {
-                                    if (entry) flatLiveSchedule.push(entry);
-                                });
-                            }
-                        }
-                    }
+                    flattenRouteSchedule_ExtraPage(schedulesByRoute[routeKey]).forEach(entry => flatLiveSchedule.push(entry));
                 } catch (e) {
                     console.error('[LIVE SCHEDULE] Error processing route', routeKey, ':', e.message);
                 }
@@ -7914,11 +8027,17 @@ function dpo_selectAllRoutes_ExtraPage() {
 
 const departuresSelect = document.getElementById('selectStopForDeparturesView_extra');
     if (departuresSelect) {
-        departuresSelect.addEventListener('change', displayDeparturesForSelectedStop_ExtraPage);
+        departuresSelect.addEventListener('change', () => {
+            if (isPhone_ExtraPage()) loadPhoneDepartures_ExtraPage();
+            else displayDeparturesForSelectedStop_ExtraPage();
+        });
     }
 
     if (tdRouteSelect_el_extra && typeof td_renderTimetable_ExtraPage === 'function') {
-        tdRouteSelect_el_extra.addEventListener('change', td_renderTimetable_ExtraPage);
+        tdRouteSelect_el_extra.addEventListener('change', () => {
+            if (isPhone_ExtraPage()) loadPhoneTimetableRoute_ExtraPage();
+            else td_renderTimetable_ExtraPage();
+        });
     }
     if (tdProfileSelect_el_extra) {
         tdProfileSelect_el_extra.addEventListener('change', () => td_renderTimetable_ExtraPage());
@@ -18135,7 +18254,7 @@ function rsg_openCopyFromModal_ExtraPage() {
     const sectionToShow = document.getElementById(sectionId);
     if (sectionToShow) {
         sectionToShow.style.display = "block";
-        if (LIVE_SCHEDULE_SECTIONS_EXTRA.includes(sectionId)) startLiveScheduleListener_ExtraPage();
+        if (LIVE_SCHEDULE_SECTIONS_EXTRA.includes(sectionId) && !isPhone_ExtraPage()) startLiveScheduleListener_ExtraPage();
         try {
             localStorage.setItem("omsiExtraToolsActiveSection", sectionId);
         } catch (error) {
@@ -18168,17 +18287,20 @@ function rsg_openCopyFromModal_ExtraPage() {
             if (typeof loadAndDisplayOverrides_ExtraPage === 'function') loadAndDisplayOverrides_ExtraPage();
         } else if (sectionId === 'stop-manager-tool-section_extra') {
             if (typeof populateMasterStopList_ExtraPage === 'function') populateMasterStopList_ExtraPage();
+            if (isPhone_ExtraPage()) loadPhoneStopRoutes_ExtraPage();
         } else if (sectionId === 'global-route-deletion-section_extra') {
             if (typeof populateGlobalRouteToDeleteList_ExtraPage === 'function') populateGlobalRouteToDeleteList_ExtraPage();
         } else if (sectionId === 'route-schedule-generator-section_extra') {
             if (typeof rsg_populateProfileCheckboxes_ExtraPage === 'function') rsg_populateProfileCheckboxes_ExtraPage();
             if (typeof rsg_renderSavedConfigsList_ExtraPage === 'function') rsg_renderSavedConfigsList_ExtraPage();
             if (typeof rsg_renderDraftsList_ExtraPage === 'function') rsg_renderDraftsList_ExtraPage();
+            if (isPhone_ExtraPage()) loadPhoneStopRoutes_ExtraPage();
         } else if (sectionId === 'route-profile-deletion-section_extra') {
             if (typeof rpd_populateRouteSelect_ExtraPage === 'function') rpd_populateRouteSelect_ExtraPage();
         } else if (sectionId === 'view-departures-section_extra') {
             if (typeof populateStopSelectorForDeparturesView_ExtraPage === 'function') populateStopSelectorForDeparturesView_ExtraPage();
-            if (typeof displayDeparturesForSelectedStop_ExtraPage === 'function') displayDeparturesForSelectedStop_ExtraPage();
+            if (isPhone_ExtraPage()) loadPhoneDepartures_ExtraPage();
+            else displayDeparturesForSelectedStop_ExtraPage();
         } else if (sectionId === 'timetable-download-section_extra') {
             if (typeof td_populateRouteSelect_ExtraPage === 'function') td_populateRouteSelect_ExtraPage();
         } else if (sectionId === 'scheduled-route-updates-section_extra') {
@@ -19549,15 +19671,15 @@ function displayDeparturesForSelectedStop_ExtraPage(retryCount = 0) {
     }
 
     // OPTIMIZE [Ryan - 03/10/26 - 18:23:14]: If schedule hasn't loaded yet, show loading message and retry (max 5 retries). Uses liveScheduleForToolsDisplay (actual live /liveSchedule/schedulesByRoute data), not currentWorkingSchedule_extra (derived from /rsgConfigs, which can be empty/incomplete for routes that were pushed live without ever being saved as an RSG config).
-    if ((!liveScheduleForToolsDisplay || liveScheduleForToolsDisplay.length === 0) && retryCount < 5) {
-        noDeparturesMsg.textContent = 'Loading schedule data... please wait.';
+    if (!isPhone_ExtraPage() && (!liveScheduleForToolsDisplay || liveScheduleForToolsDisplay.length === 0)) {
         noDeparturesMsg.style.display = 'block';
-        // NOTE [Ryan - 03/10/26 - 18:22:22]: Retry after 500ms to allow schedule to build
-        setTimeout(() => displayDeparturesForSelectedStop_ExtraPage(retryCount + 1), 500);
-        return;
-    } else if (retryCount >= 5) {
-        noDeparturesMsg.textContent = 'Schedule data did not load. Please refresh the page.';
-        noDeparturesMsg.style.display = 'block';
+        if (retryCount < 5) {
+            noDeparturesMsg.textContent = 'Loading schedule data... please wait.';
+            // NOTE [Ryan - 03/10/26 - 18:22:22]: Retry after 500ms to allow schedule to build
+            setTimeout(() => displayDeparturesForSelectedStop_ExtraPage(retryCount + 1), 500);
+        } else {
+            noDeparturesMsg.textContent = 'Schedule data did not load. Please refresh the page.';
+        }
         return;
     }
 
@@ -19614,6 +19736,10 @@ let tdLastBuiltGrids_extra = [];
 
 function td_populateRouteSelect_ExtraPage() {
     if (!tdRouteSelect_el_extra) return;
+    if (isPhone_ExtraPage()) {
+        loadPhoneTimetableRoutes_ExtraPage();
+        return;
+    }
     const currentVal = tdRouteSelect_el_extra.value;
     const uniqueRoutes = [...new Set((liveScheduleForToolsDisplay || []).map(e => e.lineName))]
         .filter(Boolean)
@@ -19666,19 +19792,23 @@ function td_renderTimetable_ExtraPage(retryCount = 0) {
         return;
     }
 
-    if ((!liveScheduleForToolsDisplay || liveScheduleForToolsDisplay.length === 0) && retryCount < 5) {
-        tdStatusMessage_el_extra.textContent = 'Loading schedule data... please wait.';
-        setTimeout(() => td_renderTimetable_ExtraPage(retryCount + 1), 500);
-        return;
-    } else if (retryCount >= 5 && (!liveScheduleForToolsDisplay || liveScheduleForToolsDisplay.length === 0)) {
-        tdStatusMessage_el_extra.textContent = 'Schedule data did not load. Please refresh the page.';
+    if (!isPhone_ExtraPage() && (!liveScheduleForToolsDisplay || liveScheduleForToolsDisplay.length === 0)) {
+        if (retryCount < 5) {
+            tdStatusMessage_el_extra.textContent = 'Loading schedule data... please wait.';
+            setTimeout(() => td_renderTimetable_ExtraPage(retryCount + 1), 500);
+        } else {
+            tdStatusMessage_el_extra.textContent = 'Schedule data did not load. Please refresh the page.';
+        }
         return;
     }
 
+    // Sanitised on both sides because phones select by database key rather than line name
+    const selectedKey = sanitizeFirebaseKey(selectedRoute).toUpperCase();
     const allRouteEntries = liveScheduleForToolsDisplay.filter(e =>
-        e.lineName && e.lineName.toUpperCase() === selectedRoute.toUpperCase() && e.tripId);
-    const selectedProfile = td_populateProfileSelect_ExtraPage(selectedRoute, allRouteEntries);
-    const wantedProfiles = new Set(selectedProfile ? [selectedProfile] : getOperatingCodesForDate_ExtraPage(new Date(), selectedRoute));
+        e.lineName && sanitizeFirebaseKey(e.lineName).toUpperCase() === selectedKey && e.tripId);
+    const routeName = allRouteEntries.length ? allRouteEntries[0].lineName : selectedRoute;
+    const selectedProfile = td_populateProfileSelect_ExtraPage(routeName, allRouteEntries);
+    const wantedProfiles = new Set(selectedProfile ? [selectedProfile] : getOperatingCodesForDate_ExtraPage(new Date(), routeName));
     const routeEntries = allRouteEntries.filter(e =>
         (e.OperatingProfile || '').split(',').some(p => wantedProfiles.has(p.trim())));
 

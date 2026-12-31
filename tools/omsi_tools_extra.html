@@ -1232,6 +1232,8 @@ align-items: center;
                     <div id="sru-batch-golive-radios-container-extra" style="margin-bottom:1rem;"></div>
                     <button id="sru-apply-all-for-time-button-extra" class="button save" disabled>Apply All for Selected Go-Live Time</button>
                     <p id="sru-apply-all-status-message-extra" style="min-height:1.2em; margin-top:0.5rem;"></p>
+                    <label for="sru-restore-backup-input-extra" style="display:block; margin-top:0.5rem;">Restore routes from a backup file (saved automatically by Apply All):</label>
+                    <input type="file" id="sru-restore-backup-input-extra" accept=".json">
                 </div>
                 <div id="sru-updates-list-container-extra" style="margin-top:1.5rem;"></div>
             </div>
@@ -17236,6 +17238,68 @@ async function rsg_handleAddGeneratedToWorkingSchedule_ExtraPage() {
     isScheduledTasksCacheValid_extra = true;
 }
 
+async function downloadRouteBackup_ExtraPage(routeNames) {
+    const { database, dbGet, dbRef } = window.firebaseOMSI;
+    const routes = {};
+    for (const routeName of routeNames) {
+        const key = sanitizeFirebaseKey(routeName);
+        const snap = await dbGet(dbRef(database, `${FB_PATH_SCHEDULES_BY_ROUTE}/${key}`));
+        routes[key] = snap.exists() ? snap.val() : null; // null = route didn't exist yet
+    }
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([JSON.stringify({ routes })], { type: 'application/json' }));
+    link.download = `route-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+async function handleRestoreRouteBackup_ExtraPage(event) {
+    const input = event.target;
+    const file = input.files && input.files[0];
+    const status = document.getElementById('sru-apply-all-status-message-extra');
+    if (!file || !currentUser_extra) return;
+    let restored = 0;
+    try {
+        const { routes } = JSON.parse(await file.text());
+        const keys = Object.keys(routes || {});
+        if (keys.length === 0) throw new Error('This is not a route backup file.');
+        if (!confirm(`Put these route(s) back to how they were in the backup?\n${keys.join(', ')}`)) return;
+
+        const { database, dbGet, dbRef, dbSet, dbRemove } = window.firebaseOMSI;
+        for (const key of keys) {
+            status.textContent = `Restoring route ${key} (${restored + 1} of ${keys.length})... please keep this page open.`;
+            const path = `${FB_PATH_SCHEDULES_BY_ROUTE}/${key}`;
+            const currentSnap = await dbGet(dbRef(database, path));
+            const currentEntries = flattenRouteSchedule_ExtraPage(currentSnap.val());
+            const backupEntries = flattenRouteSchedule_ExtraPage(routes[key]);
+            const routeName = (backupEntries[0] || currentEntries[0] || {}).lineName || key;
+
+            await dbRemove(dbRef(database, path));
+            for (const [profile, destinations] of Object.entries(routes[key] || {})) {
+                for (const [destination, data] of Object.entries(destinations)) {
+                    await dbSet(dbRef(database, `${path}/${profile}/${destination}`), data);
+                }
+            }
+
+            currentWorkingSchedule_extra = currentWorkingSchedule_extra
+                .filter(e => !(e.lineName && e.lineName.toUpperCase() === routeName.toUpperCase()))
+                .concat(backupEntries);
+            await rebuildArrivalsForRoute_ExtraPage(routeName, currentEntries.map(e => e.stopID).filter(Boolean));
+            await dbSet(dbRef(database, `/liveSchedule/scheduleUpdateSignal/${key}`), Date.now());
+            restored++;
+        }
+        status.textContent = `Restored ${restored} route(s) from the backup.`;
+        status.style.color = "#2ecc71";
+    } catch (error) {
+        status.textContent = `Restore stopped after ${restored} route(s): ${error.message}`;
+        status.style.color = "#e74c3c";
+    } finally {
+        input.value = '';
+    }
+}
+
 async function handleApplyAllBatchesForSelectedTime_ExtraPage() {
     if (!currentUser_extra) {
         if(sruApplyAllStatusMessage_el_extra) {
@@ -17316,6 +17380,17 @@ async function handleApplyAllBatchesForSelectedTime_ExtraPage() {
         }
     } catch (e) {
         alert("CRITICAL ERROR: Could not backup closed stops list. Operation aborted to prevent data loss.");
+        if (sruApplyAllForTimeButton_el_extra) sruApplyAllForTimeButton_el_extra.disabled = false;
+        return;
+    }
+
+    try {
+        await downloadRouteBackup_ExtraPage(affectedRouteNames);
+    } catch (e) {
+        if (sruApplyAllStatusMessage_el_extra) {
+            sruApplyAllStatusMessage_el_extra.textContent = `Could not back up the routes, so nothing was changed: ${e.message}`;
+            sruApplyAllStatusMessage_el_extra.style.color = "#e74c3c";
+        }
         if (sruApplyAllForTimeButton_el_extra) sruApplyAllForTimeButton_el_extra.disabled = false;
         return;
     }
@@ -19358,6 +19433,7 @@ if (rsgScheduleDateTimeConfirmBtn && typeof rsg_confirmScheduleGoLive_ExtraPage 
     if (sruApplyAllForTimeButton_el_extra && typeof handleApplyAllBatchesForSelectedTime_ExtraPage === 'function') {
         sruApplyAllForTimeButton_el_extra.addEventListener('click', handleApplyAllBatchesForSelectedTime_ExtraPage);
     }
+    document.getElementById('sru-restore-backup-input-extra')?.addEventListener('change', handleRestoreRouteBackup_ExtraPage);
     const sruListContainer_local = document.getElementById('sru-updates-list-container-extra');
     if (sruListContainer_local) {
         if (!sruListContainer_local.dataset.listenerAttachedSruMain) {

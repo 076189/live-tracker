@@ -11222,7 +11222,10 @@ async function dpo_clearOverrideForRoutes_ExtraPage() {
     try {
         console.log("Attempting to save unique bus stops (built from master definitions)...");
         // This saves the complete list, preserving unused stops.
-        await dbSet(dbRef(database, FB_PATH_LIVE_UNIQUE_STOPS), finalUniqueStops);
+        // An empty list means the definitions failed to load, so don't wipe the live one
+        if (finalUniqueStops.length > 0) {
+            await dbSet(dbRef(database, FB_PATH_LIVE_UNIQUE_STOPS), finalUniqueStops);
+        }
         
         console.log("Attempting to save last updated timestamp...");
         await dbUpdate(dbRef(database), { [FB_PATH_APPSTATE_LAST_UPDATED]: new Date().toISOString() });
@@ -16119,6 +16122,9 @@ async function rsg_handleAddGeneratedToWorkingSchedule_ExtraPage() {
     let newEntriesCount = rsg_generatedPreviewEntries_extra.length;
     let operationPerformed = false;
     const entriesToAdd = JSON.parse(JSON.stringify(rsg_generatedPreviewEntries_extra));
+    const previousStopIDs = currentWorkingSchedule_extra
+        .filter(e => e.stopID && e.lineName && e.lineName.toUpperCase() === targetRouteName)
+        .map(e => e.stopID);
 
     if (actionChoice === "1") {
         if (confirm(`ARE YOU SURE you want to REMOVE all existing entries for Route "${targetRouteName}", Profile "${targetOpProfile}", Destination "${targetDestName}" AND THEN ADD these ${newEntriesCount} new entries?`)) {
@@ -16163,7 +16169,8 @@ async function rsg_handleAddGeneratedToWorkingSchedule_ExtraPage() {
                 clearTimeout(arrivalsIndexRebuildTimer_extra);
                 arrivalsIndexRebuildTimer_extra = null;
             }
-            await rebuildArrivalsByStopIndex_ExtraPage(currentWorkingSchedule_extra);
+            // This route only: a full rebuild from the local schedule drops routes that aren't in it
+            await rebuildArrivalsForRoute_ExtraPage(targetRouteName, previousStopIDs);
 
             if (rsgStatusMessage_el_extra) {
                 rsgStatusMessage_el_extra.textContent = `Successfully saved to Firebase. Working schedule now has ${currentWorkingSchedule_extra.length} total entries.`;
@@ -17356,6 +17363,7 @@ async function handleApplyAllBatchesForSelectedTime_ExtraPage() {
                 arrivalsIndexRebuildTimer_extra = null;
             }
             await rebuildArrivalsForRoute_ExtraPage(routeName, previousStopIDs);
+            arrivalsIndexRebuildPendingRoutes_extra.delete(routeName);
 
             // Remove tasks as each route finishes, so a failure part way leaves only the unapplied ones
             await Promise.all(tasks.map(task => {

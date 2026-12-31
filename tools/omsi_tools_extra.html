@@ -1654,6 +1654,12 @@ align-items: center;
 	let lastAlertDataPreparedDate_extra = null; // NOTE [Ryan - 02/10/26 - 16:33:52]: To know when to refresh todayKeyTripEvents_extra
 	let tripAlertIntervalId_extra = null; // NOTE [Ryan - 02/10/26 - 16:34:04]: To store the setInterval ID
     let firebaseListenerUnsubscribers_extra = [];
+    // Kept apart from the list above, which is cleared every time the tool section changes
+    let profileWatcherCleanups_extra = [];
+    let liveScheduleUnsubscribe_extra = null;
+    // Phones only download the full live schedule once one of these is opened, to avoid running out of memory
+    const LIVE_SCHEDULE_SECTIONS_EXTRA = ['timetable-download-section_extra', 'view-departures-section_extra',
+        'stop-manager-tool-section_extra', 'route-schedule-generator-section_extra'];
     let vehicleAllocationData_extra = {};
     let liveVehicleAssignmentsData_extra = {};
     let authGeneration_extra = 0;
@@ -2339,6 +2345,32 @@ function op_points_populateReturnOriginSelect() {
     });
 }
 
+function startLiveScheduleListener_ExtraPage() {
+    if (liveScheduleUnsubscribe_extra) return;
+    const { database, dbOnValue, dbRef } = window.firebaseOMSI;
+    let liveScheduleDebounceTimer = null;
+    liveScheduleUnsubscribe_extra = dbOnValue(dbRef(database, FB_PATH_SCHEDULES_BY_ROUTE), (snapshot) => {
+        console.log("[Master Stop List LIVE Data Listener] Live schedules data updated. Rebuilding serving routes map.");
+
+        // OPTIMIZE [Ryan - 02/10/26 - 16:53:48]: Skip listener processing if we're doing a manual upload
+        if (isManualUploadInProgress_extra) {
+            console.log("[Master Stop List LIVE Data Listener] Skipping processing - manual upload in progress.");
+            return;
+        }
+
+        // OPTIMIZE [Ryan - 02/10/26 - 16:54:09]: Debounce listener to avoid processing multiple times during cascade writes
+        clearTimeout(liveScheduleDebounceTimer);
+        liveScheduleDebounceTimer = setTimeout(() => processLiveScheduleSnapshot_ExtraPage(snapshot), 500);
+    }, (error) => console.error("[Master Stop List LIVE Data Listener] Error:", error));
+}
+
+function stopProfileAndScheduleWatchers_ExtraPage() {
+    profileWatcherCleanups_extra.forEach(cleanup => cleanup());
+    profileWatcherCleanups_extra = [];
+    if (liveScheduleUnsubscribe_extra) liveScheduleUnsubscribe_extra();
+    liveScheduleUnsubscribe_extra = null;
+}
+
 function setupFirebaseListeners_ExtraPage() {
     try {
         if (!window.firebaseOMSI || !window.firebaseOMSI.database) {
@@ -2363,21 +2395,12 @@ function setupFirebaseListeners_ExtraPage() {
         } catch (e) { console.warn("[SLC Listener] Setup failed:", e); }
 
         try {
-            let liveScheduleDebounceTimer = null;
-            const liveScheduleRefForTools = dbRef(database, FB_PATH_SCHEDULES_BY_ROUTE);
-            firebaseListenerUnsubscribers_extra.push(dbOnValue(liveScheduleRefForTools, (snapshot) => {
-                console.log("[Master Stop List LIVE Data Listener] Live schedules data updated. Rebuilding serving routes map.");
-                
-                // OPTIMIZE [Ryan - 02/10/26 - 16:53:48]: Skip listener processing if we're doing a manual upload
-                if (isManualUploadInProgress_extra) {
-                    console.log("[Master Stop List LIVE Data Listener] Skipping processing - manual upload in progress.");
-                    return;
-                }
-                
-                // OPTIMIZE [Ryan - 02/10/26 - 16:54:09]: Debounce listener to avoid processing multiple times during cascade writes
-                clearTimeout(liveScheduleDebounceTimer);
-                liveScheduleDebounceTimer = setTimeout(() => processLiveScheduleSnapshot_ExtraPage(snapshot), 500);
-            }, (error) => console.error("[Master Stop List LIVE Data Listener] Error:", error)));
+            stopProfileAndScheduleWatchers_ExtraPage();
+            const liveScheduleNeeded = window.innerWidth > 768 || LIVE_SCHEDULE_SECTIONS_EXTRA.some(id => {
+                const section = document.getElementById(id);
+                return section && section.style.display !== 'none';
+            });
+            if (liveScheduleNeeded) startLiveScheduleListener_ExtraPage();
         } catch (e) { console.warn("[Live Schedule Listener] Setup failed:", e); }
 
         // Listener for RSG Configurations
@@ -2486,7 +2509,7 @@ function setupFirebaseListeners_ExtraPage() {
         // Listeners for the data behind today's operating profile
         const watchProfileData = (path, applySnapshot) => {
             try {
-                firebaseListenerUnsubscribers_extra.push(dbOnValue(dbRef(database, path), (snapshot) => {
+                profileWatcherCleanups_extra.push(dbOnValue(dbRef(database, path), (snapshot) => {
                     applySnapshot(snapshot);
                     refreshTodaysProfiles_ExtraPage();
                 }, (error) => console.error(`[Profile Listener ${path}] Error:`, error)));
@@ -2508,7 +2531,7 @@ function setupFirebaseListeners_ExtraPage() {
         const dateRolloverTimer = setInterval(() => {
             if (getYYYYMMDD_ExtraPage() !== profileDisplayDate_extra) refreshTodaysProfiles_ExtraPage();
         }, 30 * 1000);
-        firebaseListenerUnsubscribers_extra.push(() => clearInterval(dateRolloverTimer));
+        profileWatcherCleanups_extra.push(() => clearInterval(dateRolloverTimer));
     } catch (error) {
         console.error("FATAL ERROR in setupFirebaseListeners_ExtraPage:", error);
     }
@@ -2649,6 +2672,13 @@ async function processLiveScheduleSnapshot_ExtraPage(snapshot) {
         if (document.getElementById('stop-manager-tool-section_extra').style.display !== 'none' && typeof populateMasterStopList_ExtraPage === 'function') {
             console.log('[LIVE SCHEDULE] Updating Master Stop List');
             populateMasterStopList_ExtraPage();
+        }
+        if (document.getElementById('timetable-download-section_extra').style.display !== 'none') {
+            td_populateRouteSelect_ExtraPage();
+        }
+        if (document.getElementById('view-departures-section_extra').style.display !== 'none') {
+            populateStopSelectorForDeparturesView_ExtraPage();
+            displayDeparturesForSelectedStop_ExtraPage();
         }
         console.log('[LIVE SCHEDULE] Done!');
     } catch (error) {
@@ -18105,6 +18135,7 @@ function rsg_openCopyFromModal_ExtraPage() {
     const sectionToShow = document.getElementById(sectionId);
     if (sectionToShow) {
         sectionToShow.style.display = "block";
+        if (LIVE_SCHEDULE_SECTIONS_EXTRA.includes(sectionId)) startLiveScheduleListener_ExtraPage();
         try {
             localStorage.setItem("omsiExtraToolsActiveSection", sectionId);
         } catch (error) {
@@ -18246,6 +18277,7 @@ function rsg_openCopyFromModal_ExtraPage() {
         }
         firebaseListenerUnsubscribers_extra.forEach(unsubscribe => unsubscribe());
         firebaseListenerUnsubscribers_extra = [];
+        stopProfileAndScheduleWatchers_ExtraPage();
         if (slc_list_updater_interval) { clearInterval(slc_list_updater_interval); slc_list_updater_interval = null; }
         if (curtail_trip_list_updater_interval) { clearInterval(curtail_trip_list_updater_interval); curtail_trip_list_updater_interval = null; }
         if (keyDeparturesIntervalId_extra) { clearInterval(keyDeparturesIntervalId_extra); keyDeparturesIntervalId_extra = null; }

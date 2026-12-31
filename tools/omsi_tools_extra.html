@@ -2498,6 +2498,21 @@ function stopProfileAndScheduleWatchers_ExtraPage() {
     liveScheduleUnsubscribe_extra = null;
 }
 
+// Switching tools drops these listeners, so they are attached again whenever Scheduled Tasks is opened
+function watchScheduledTasks_ExtraPage() {
+    const { database, dbOnValue, dbRef } = window.firebaseOMSI;
+    const watch = (path, applySnapshot) => {
+        try {
+            firebaseListenerUnsubscribers_extra.push(dbOnValue(dbRef(database, path), (snapshot) => {
+                applySnapshot(snapshot.exists() ? snapshot.val() || {} : {});
+                renderScheduledUpdatesList_ExtraPage();
+            }, (error) => console.error(`[SRU Listener ${path}] Error:`, error)));
+        } catch (e) { console.warn(`[SRU Listener ${path}] Setup failed:`, e); }
+    };
+    watch(FB_PATH_SCHEDULED_ROUTE_UPDATES, data => { scheduledRouteUpdates_extra = data; });
+    watch(FB_PATH_SCHEDULED_DELETIONS, data => { scheduledRouteDeletions_extra = data; });
+}
+
 function setupFirebaseListeners_ExtraPage() {
     try {
         if (!window.firebaseOMSI || !window.firebaseOMSI.database) {
@@ -2582,29 +2597,7 @@ function setupFirebaseListeners_ExtraPage() {
             }, (error) => console.error("[UM Listener] Error:", error)));
         } catch (e) { console.warn("[UM Listener] Setup failed:", e); }
         
-        // Listener for Scheduled Route Updates
-        try {
-            const scheduledUpdatesRef = dbRef(database, FB_PATH_SCHEDULED_ROUTE_UPDATES);
-            firebaseListenerUnsubscribers_extra.push(dbOnValue(scheduledUpdatesRef, (snapshot) => {
-                console.log("[SRU Listener] Scheduled route updates data changed in Firebase.");
-                scheduledRouteUpdates_extra = snapshot.exists() ? snapshot.val() || {} : {};
-                if (typeof renderScheduledUpdatesList_ExtraPage === 'function') {
-                    renderScheduledUpdatesList_ExtraPage();
-                }
-            }, (error) => console.error("[SRU Listener Updates] Error:", error)));
-        } catch (e) { console.warn("[SRU Listener Updates] Setup failed:", e); }
-
-        // Listener for Scheduled Deletions
-        try {
-            const scheduledDeletionsRef = dbRef(database, FB_PATH_SCHEDULED_DELETIONS);
-            firebaseListenerUnsubscribers_extra.push(dbOnValue(scheduledDeletionsRef, (snapshot) => {
-                console.log("[SRU Listener] Scheduled route deletions data changed in Firebase.");
-                scheduledRouteDeletions_extra = snapshot.exists() ? snapshot.val() || {} : {};
-                if (typeof renderScheduledUpdatesList_ExtraPage === 'function') {
-                    renderScheduledUpdatesList_ExtraPage();
-                }
-            }, (error) => console.error("[SRU Listener Deletions] Error:", error)));
-        } catch (e) { console.warn("[SRU Listener Deletions] Setup failed:", e); }
+        watchScheduledTasks_ExtraPage();
 
         // Listener for Route Operator Changes by Date
         try {
@@ -17320,81 +17313,77 @@ async function handleApplyAllBatchesForSelectedTime_ExtraPage() {
         return;
     }
 
+    let appliedCount = 0;
+    const skippedRoutes = [];
     try {
-        const tempWorkingSchedule = JSON.parse(JSON.stringify(currentWorkingSchedule_extra));
-        const changesByRoute = {};
-        tasksToProcess.filter(t => t.type === 'deleteEntireRoute').forEach(task => {
-            const route = task.routeName.toUpperCase();
-            changesByRoute[route] = { entriesToAdd: [], type: 'delete' };
-        });
-        tasksToProcess.filter(t => t.type === 'applySchedule').forEach(task => {
-            const route = task.routeName.toUpperCase();
-            if (!changesByRoute[route]) changesByRoute[route] = { entriesToAdd: [], type: 'overwrite' };
-            changesByRoute[route].entriesToAdd.push(...JSON.parse(JSON.stringify(task.scheduledEntries)));
-        });
-        
-        for (const route in changesByRoute) {
-            if (changesByRoute[route].type === 'delete') {
-                changesByRoute[route].deletedStopIDs = tempWorkingSchedule
-                    .filter(entry => entry.lineName && entry.lineName.toUpperCase() === route && entry.stopID)
-                    .map(entry => entry.stopID);
+        const changesByRoute = new Map();
+        tasksToProcess.forEach(task => {
+            const routeKey = task.routeName.toUpperCase();
+            if (!changesByRoute.has(routeKey)) changesByRoute.set(routeKey, { routeName: task.routeName, tasks: [], entries: [], deletes: false });
+            const change = changesByRoute.get(routeKey);
+            if (task.type === 'deleteEntireRoute') {
+                change.deletes = true;
+            } else {
+                const entries = Object.values(task.scheduledEntries || {});
+                if (entries.length === 0) return; // Leave it pending rather than wiping the route with nothing
+                entries.forEach(entry => change.entries.push({ ...entry }));
             }
-            let index = tempWorkingSchedule.findIndex(entry => entry.lineName && entry.lineName.toUpperCase() === route);
-            while (index !== -1) {
-                tempWorkingSchedule.splice(index, 1);
-                index = tempWorkingSchedule.findIndex(entry => entry.lineName && entry.lineName.toUpperCase() === route);
-            }
-            tempWorkingSchedule.push(...changesByRoute[route].entriesToAdd.map((e, idx) => ({ ...e, internalId: e.internalId || `${e.stopID}_${e.lineName}_${(e.scheduledTime||"0000").replace(':','')}_batchAllApply_${Date.now()}_${idx}` })));
-        }
+            change.tasks.push(task);
+        });
 
-        currentWorkingSchedule_extra = tempWorkingSchedule;
-        
-        for (const routeName of Object.keys(changesByRoute)) {
+        const changes = [...changesByRoute.values()].sort((a, b) => compareLineNames_ExtraPage(a.routeName, b.routeName));
+        for (let i = 0; i < changes.length; i++) {
+            const { routeName, tasks, entries, deletes } = changes[i];
+            if (!deletes && entries.length === 0) {
+                skippedRoutes.push(routeName);
+                continue;
+            }
+            if(sruApplyAllStatusMessage_el_extra) {
+                sruApplyAllStatusMessage_el_extra.textContent = `Applying route ${routeName} (${i + 1} of ${changes.length})... please keep this page open.`;
+            }
+
+            const isThisRoute = entry => entry.lineName && entry.lineName.toUpperCase() === routeName.toUpperCase();
+            const previousStopIDs = currentWorkingSchedule_extra.filter(e => isThisRoute(e) && e.stopID).map(e => e.stopID);
+            const stamp = Date.now();
+            currentWorkingSchedule_extra = currentWorkingSchedule_extra.filter(e => !isThisRoute(e)).concat(
+                entries.map((e, idx) => ({ ...e, internalId: e.internalId || `${e.stopID}_${e.lineName}_${(e.scheduledTime||"0000").replace(':','')}_batchAllApply_${stamp}_${idx}` })));
+
             await saveSpecificRouteDataToFirebase_ExtraPage(routeName);
+
+            // Update the arrivals index for this route only, instead of the debounced or full rebuild
+            if (arrivalsIndexRebuildTimer_extra !== null) {
+                clearTimeout(arrivalsIndexRebuildTimer_extra);
+                arrivalsIndexRebuildTimer_extra = null;
+            }
+            await rebuildArrivalsForRoute_ExtraPage(routeName, previousStopIDs);
+
+            // Remove tasks as each route finishes, so a failure part way leaves only the unapplied ones
+            await Promise.all(tasks.map(task => {
+                const isUpdate = task.type === 'applySchedule';
+                return dbRemove(dbRef(database, `${isUpdate ? FB_PATH_SCHEDULED_ROUTE_UPDATES : FB_PATH_SCHEDULED_DELETIONS}/${task.key}`))
+                    .then(() => { delete (isUpdate ? scheduledRouteUpdates_extra : scheduledRouteDeletions_extra)[task.key]; });
+            }));
+            appliedCount += tasks.length;
         }
 
-        // Ensure the arrivals index is definitely up to date before we report success,
-        // instead of relying on the debounced rebuild that saveSpecificRouteDataToFirebase
-        // schedules internally (which could still be pending when the user checks arrivals).
-        // Rebuild per affected route (merges against the existing live index) rather than the
-        // full rebuild, which would trust currentWorkingSchedule_extra for every OTHER route
-        // too and could wipe any route not present in that RSG-config-derived local cache.
-        if (arrivalsIndexRebuildTimer_extra !== null) {
-            clearTimeout(arrivalsIndexRebuildTimer_extra);
-            arrivalsIndexRebuildTimer_extra = null;
-        }
-        for (const routeName of Object.keys(changesByRoute)) {
-            await rebuildArrivalsForRoute_ExtraPage(routeName, changesByRoute[routeName].deletedStopIDs || null);
-        }
-        await rebuildArrivalsByStopIndex_ExtraPage(currentWorkingSchedule_extra);
-        
-        // MODIFICATION: Directly remove all processed tasks from Firebase.
-        const removalPromises = [];
-        for (const taskInfo of tasksToProcess) {
-            const firebasePath = taskInfo.type === 'applySchedule' ? FB_PATH_SCHEDULED_ROUTE_UPDATES : FB_PATH_SCHEDULED_DELETIONS;
-            const taskNodeRef = dbRef(database, `${firebasePath}/${taskInfo.key}`);
-            removalPromises.push(dbRemove(taskNodeRef));
-        }
-        await Promise.all(removalPromises);
-        // END MODIFICATION
-        
         if(sruApplyAllStatusMessage_el_extra) {
-            sruApplyAllStatusMessage_el_extra.textContent = `Successfully applied all tasks for ${new Date(selectedGoLiveDateTimeISO).toLocaleString()}.`;
-            sruApplyAllStatusMessage_el_extra.style.color = "#2ecc71";
+            const skippedNote = skippedRoutes.length ? ` Left pending (no timetable entries): ${skippedRoutes.join(', ')}.` : '';
+            sruApplyAllStatusMessage_el_extra.textContent = `Applied ${appliedCount} task(s) for ${selectedGoLiveDateObj.toLocaleString()}.${skippedNote}`;
+            sruApplyAllStatusMessage_el_extra.style.color = skippedRoutes.length ? "#f1c40f" : "#2ecc71";
         }
-        renderUIDependentElements_ExtraPage();
 
     } catch (error) {
         console.error("Error applying all tasks for selected time:", error);
         if(sruApplyAllStatusMessage_el_extra) {
-            sruApplyAllStatusMessage_el_extra.textContent = `CRITICAL ERROR applying tasks: ${error.message}.`;
+            sruApplyAllStatusMessage_el_extra.textContent = `CRITICAL ERROR after applying ${appliedCount} task(s): ${error.message}.`;
             sruApplyAllStatusMessage_el_extra.style.color = "#e74c3c";
         }
     } finally {
         await dbSet(dbRef(database, FB_PATH_APPSTATE_CLOSED_STOPS), closedStopsBackup);
         closedStopIDs_extra = Object.keys(closedStopsBackup || {});
         console.log("FINALLY: Closed stops state restored from backup after bulk apply operation.");
-        if(sruApplyAllForTimeButton_el_extra) sruApplyAllForTimeButton_el_extra.disabled = false;
+        loadAndDisplayScheduledUpdates_ExtraPage();
+        renderUIDependentElements_ExtraPage();
     }
 }
 
@@ -18313,6 +18302,7 @@ function rsg_openCopyFromModal_ExtraPage() {
         } else if (sectionId === 'timetable-download-section_extra') {
             if (typeof td_populateRouteSelect_ExtraPage === 'function') td_populateRouteSelect_ExtraPage();
         } else if (sectionId === 'scheduled-route-updates-section_extra') {
+            watchScheduledTasks_ExtraPage();
             if (typeof loadAndDisplayScheduledUpdates_ExtraPage === 'function') loadAndDisplayScheduledUpdates_ExtraPage();
         } else if (sectionId === 'scheduled-route-deletion-section_extra') {
             if (typeof srd_populateRouteSelect_ExtraPage === 'function') srd_populateRouteSelect_ExtraPage();

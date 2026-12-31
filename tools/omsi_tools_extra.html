@@ -3651,11 +3651,31 @@ async function loadLiveRouteEntries_ExtraPage(routeKey) {
     const { database, dbGet, dbRef } = window.firebaseOMSI;
     try {
         const snapshot = await dbGet(dbRef(database, `${FB_PATH_SCHEDULES_BY_ROUTE}/${routeKey}`));
-        liveRouteEntries_extra.set(routeKey, flattenRouteSchedule_ExtraPage(snapshot.val()));
+        const entries = flattenRouteSchedule_ExtraPage(snapshot.val());
+        liveRouteEntries_extra.set(routeKey, entries.concat(await loadRsgOnlyEntries_ExtraPage(routeKey, entries)));
         return true;
     } catch (error) {
         console.error('[Vehicle Allocations] Could not load live running numbers:', error);
         return false;
+    }
+}
+
+// Running numbers saved in the RSG (e.g. NYE extras) that the live timetables don't have
+async function loadRsgOnlyEntries_ExtraPage(routeKey, liveEntries) {
+    const { database, dbGet, dbRef } = window.firebaseOMSI;
+    const runOf = value => String(value || '').trim().toUpperCase();
+    const liveRuns = new Set(liveEntries.map(entry => runOf(entry.runningNumber)));
+    try {
+        const snapshot = await dbGet(dbRef(database, 'rsgConfigs'));
+        return Object.values(snapshot.val() || {})
+            .filter(config => runOf(config && config.routeName).replace(/\([NF]\)\s*/g, '') === routeKey)
+            .flatMap(config => Object.values(config.tripDetails || {}))
+            .filter(trip => trip && runOf(trip.runningNumber) && !liveRuns.has(runOf(trip.runningNumber)))
+            // Times before 04:00 belong to the end of the service day
+            .map(trip => ({ runningNumber: trip.runningNumber, scheduledTime: trip.time, DayOffset: parseInt(trip.time, 10) < 4 ? 1 : 0 }));
+    } catch (error) {
+        console.error('[Vehicle Allocations] Could not load RSG running numbers:', error);
+        return [];
     }
 }
 

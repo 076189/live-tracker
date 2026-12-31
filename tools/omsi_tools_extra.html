@@ -3641,10 +3641,30 @@ function populateSubVehicleSelect_ExtraPage(alloc) {
     });
 }
 
+const liveRouteEntries_extra = new Map();
+
+// The config-built working schedule can be empty or lack running numbers, so include the live entries
+function getRouteEntries_ExtraPage(routeKey) {
+    const working = (currentWorkingSchedule_extra || []).filter(entry => String(entry.lineName || '').toUpperCase() === routeKey);
+    return working.concat(liveRouteEntries_extra.get(routeKey) || []);
+}
+
+async function loadLiveRouteEntries_ExtraPage(routeKey) {
+    if (!routeKey || !window.firebaseOMSI) return false;
+    const { database, dbGet, dbRef } = window.firebaseOMSI;
+    try {
+        const snapshot = await dbGet(dbRef(database, `${FB_PATH_SCHEDULES_BY_ROUTE}/${routeKey}`));
+        liveRouteEntries_extra.set(routeKey, flattenRouteSchedule_ExtraPage(snapshot.val()));
+        return true;
+    } catch (error) {
+        console.error('[Vehicle Allocations] Could not load live running numbers:', error);
+        return false;
+    }
+}
+
 function populateSubRunningSelect_ExtraPage(routeKey) {
     if (!vehicleAllocSubRunningSelect_el_extra) return;
-    const runningNumbers = new Set((currentWorkingSchedule_extra || [])
-        .filter(entry => String(entry.lineName || '').toUpperCase() === routeKey)
+    const runningNumbers = new Set(getRouteEntries_ExtraPage(routeKey)
         .map(entry => String(entry.runningNumber || '').trim().toUpperCase())
         .filter(Boolean));
     vehicleAllocSubRunningSelect_el_extra.innerHTML = '<option value="">-- Select Running Number --</option>';
@@ -3754,8 +3774,8 @@ function addSubVehicleAssignment_ExtraPage() {
     vehicleAllocSubVehicles_extra = vehicleAllocSubVehicles_extra.filter(item => item.runningNumber !== runningNumber);
     const today = new Date();
     let latestScheduledMinutes = -1;
-    (currentWorkingSchedule_extra || [])
-        .filter(entry => String(entry.lineName || '').toUpperCase() === routeKey && String(entry.runningNumber || '').trim().toUpperCase() === runningNumber)
+    getRouteEntries_ExtraPage(routeKey)
+        .filter(entry => String(entry.runningNumber || '').trim().toUpperCase() === runningNumber)
         .forEach(entry => {
             const timeText = String(entry.scheduledTime || '').trim();
             const timeParts = timeText.match(/^(\d{1,2}):(\d{2})$/);
@@ -3791,6 +3811,12 @@ function populateVehicleAllocFormForRoute_ExtraPage() {
     renderSubVehicleAssignments_ExtraPage();
     updateSubRunningCurrentVehicle_ExtraPage();
     populateGarageAllocations_ExtraPage(routeKey, alloc);
+    loadLiveRouteEntries_ExtraPage(routeKey).then(loaded => {
+        if (!loaded || selectVehicleAllocRoute_el_extra.value.toUpperCase() !== routeKey) return;
+        populateSubRunningSelect_ExtraPage(routeKey);
+        // Keep anything picked or typed while the live data was loading
+        renderGarageRunningList_ExtraPage(routeKey, readGarageAllocations_ExtraPage());
+    });
 }
 
 function getAllGarageVehicles_ExtraPage(alloc) {
@@ -3799,8 +3825,7 @@ function getAllGarageVehicles_ExtraPage(alloc) {
 
 function getRunningNumberTimes_ExtraPage(routeKey) {
     const times = new Map();
-    (currentWorkingSchedule_extra || []).forEach(entry => {
-        if (String(entry.lineName || '').toUpperCase() !== routeKey) return;
+    getRouteEntries_ExtraPage(routeKey).forEach(entry => {
         const text = String(entry.scheduledTime || '').trim();
         const parts = text.match(/^(\d{1,2}):(\d{2})/);
         let minutes = parts ? Number(parts[1]) * 60 + Number(parts[2]) : NaN;
@@ -3817,16 +3842,23 @@ function getRunningNumberTimes_ExtraPage(routeKey) {
 }
 
 function populateGarageAllocations_ExtraPage(routeKey, alloc) {
+    const garages = (alloc && alloc.garages) || {};
+    [1, 2, 3].forEach(slot => {
+        const garage = garages[`g${slot}`] || {};
+        document.getElementById(`vehicleAllocGarageName${slot}_extra`).value = garage.name || '';
+        document.getElementById(`vehicleAllocGarageVehicles${slot}_extra`).value = vehiclesToTextareaValue_ExtraPage(garage.vehicles);
+    });
+    renderGarageRunningList_ExtraPage(routeKey, garages);
+}
+
+function renderGarageRunningList_ExtraPage(routeKey, garages) {
     const list = document.getElementById('vehicleAllocGarageRunningList_extra');
     if (!list) return;
-    const garages = (alloc && alloc.garages) || {};
     const assigned = new Map();
     const garageSelects = [];
     const slots = [1, 2, 3].map(slot => {
         const garage = garages[`g${slot}`] || {};
         const nameInput = document.getElementById(`vehicleAllocGarageName${slot}_extra`);
-        nameInput.value = garage.name || '';
-        document.getElementById(`vehicleAllocGarageVehicles${slot}_extra`).value = vehiclesToTextareaValue_ExtraPage(garage.vehicles);
         (garage.runningNumbers || []).forEach(runningNumber => assigned.set(runningNumber, `g${slot}`));
         // Keep the dropdown labels in step with the garage names as they're typed
         nameInput.oninput = () => garageSelects.forEach(select => {

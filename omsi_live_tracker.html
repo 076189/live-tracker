@@ -1418,6 +1418,14 @@
             rareVehicles = Object.values(routeAlloc.rareVehicles);
         }
 
+        const targetRunning = String(runningNumber || '').trim().toUpperCase();
+        const garage = parseFirebaseListOrMap(routeAlloc.garages).find(g => parseFirebaseListOrMap(g.runningNumbers).includes(targetRunning));
+        // A garage with no vehicles at all falls back to Garage 1 (commonVehicles/rareVehicles)
+        if (garage && (parseFirebaseListOrMap(garage.vehicles).length || parseFirebaseListOrMap(garage.rareVehicles).length)) {
+            commonVehicles = parseFirebaseListOrMap(garage.vehicles);
+            rareVehicles = parseFirebaseListOrMap(garage.rareVehicles);
+        }
+
         const validVehicles = pool => pool.filter(vehicle => {
             if (!vehicle) return false;
             const fleet = String(vehicle.fleetNumber || "").trim().toUpperCase();
@@ -1426,13 +1434,10 @@
         });
         const commonPool = validVehicles(commonVehicles);
         const rarePool = validVehicles(rareVehicles);
-        const targetRunning = String(runningNumber || '').trim().toUpperCase();
-        const garage = parseFirebaseListOrMap(routeAlloc.garages).find(g => parseFirebaseListOrMap(g.runningNumbers).includes(targetRunning));
-        const garagePool = garage ? validVehicles(parseFirebaseListOrMap(garage.vehicles)) : [];
         
-        const pool = garagePool.length > 0 ? garagePool : (commonPool.length > 0 ? commonPool : rarePool);
+        const pool = commonPool.length > 0 ? commonPool : rarePool;
         if (pool.length > 0) {
-            const selectionType = pool === garagePool ? "garage" : (pool === rarePool ? "rare" : "common");
+            const selectionType = pool === rarePool ? "rare" : "common";
             const pickIndex = Math.floor(seededUnitInterval(`${blockId}|${selectionType}|${dailySeed}`) * pool.length);
             const vehicle = pool[pickIndex];
             serviceInstanceVehicleCache.set(blockId, vehicle);
@@ -2181,7 +2186,7 @@
                 const rare = parseFirebaseListOrMap(routeData.rareVehicles);
                 if (Array.isArray(rare)) allVehicles.push(...rare);
             }
-            parseFirebaseListOrMap(routeData.garages).forEach(g => allVehicles.push(...parseFirebaseListOrMap(g.vehicles)));
+            parseFirebaseListOrMap(routeData.garages).forEach(g => allVehicles.push(...parseFirebaseListOrMap(g.vehicles), ...parseFirebaseListOrMap(g.rareVehicles)));
             
             for (const vehicle of allVehicles) {
                 if (!vehicle) continue;

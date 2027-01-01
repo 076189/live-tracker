@@ -232,7 +232,7 @@ function hasOddNumberedTrips(config) {
 function routeProfileLabel(config) {
     const route = unmarkedRouteName(config?.routeName);
     const displayRoute = isTwentyFourHourContinuation(config) ? `(N)${route.replace(/^N\s*/i, '')}` : route;
-    return `${isFireworksConfig(config) ? '(F)' : ''}${displayRoute || 'Unnamed route'} ${clean(config?.operatingProfile) || 'No profile'}`;
+    return `${specialPrefix(config)}${displayRoute || 'Unnamed route'} ${clean(config?.operatingProfile) || 'No profile'}`;
 }
 function groupedRouteConfigs() {
     const grouped = new Map();
@@ -243,7 +243,7 @@ function groupedRouteConfigs() {
     });
     return [...grouped.values()].sort((first, second) =>
         routeNumberForCrosslink(first).localeCompare(routeNumberForCrosslink(second), undefined, { numeric:true, sensitivity:'base' })
-        || Number(isFireworksConfig(first)) - Number(isFireworksConfig(second))
+        || specialMarker(first).localeCompare(specialMarker(second))
         || Number(isNightConfig(first)) - Number(isNightConfig(second))
         || clean(first.operatingProfile).localeCompare(clean(second.operatingProfile), undefined, { numeric:true, sensitivity:'base' })
     );
@@ -351,16 +351,16 @@ function exportTimeSort(time) {
 }
 function exportRouteLabel(config) {
     const route = unmarkedRouteName(config?.routeName) || 'Unnamed route';
-    return `${isFireworksConfig(config) ? '(F)' : ''}${isTwentyFourHourContinuation(config) ? '(N)' : ''}${route}`;
+    return `${specialPrefix(config)}${isTwentyFourHourContinuation(config) ? '(N)' : ''}${route}`;
 }
 function exportRouteOrder(route) {
-    const fireworks = /^\(F\)/i.test(clean(route));
-    const label = clean(route).replace(/^\(F\)\s*/i, '');
+    const marker = (clean(route).match(/^\(([FG])\)/i)?.[1] || '').toUpperCase();
+    const label = clean(route).replace(/^\([FG]\)\s*/i, '');
     const continuation = /^\(N\)\s*/i.test(label);
     const night = /^N\s*\d+\b/i.test(label);
     return {
         base: label.replace(/^\(N\)\s*/i, '').replace(/^N\s*/i, ''),
-        fireworks,
+        marker,
         variant: continuation ? 2 : night ? 1 : 0
     };
 }
@@ -368,13 +368,13 @@ function compareExportRoutes(firstRoute, secondRoute) {
     const first = exportRouteOrder(firstRoute);
     const second = exportRouteOrder(secondRoute);
     return first.base.localeCompare(second.base, undefined, { numeric:true, sensitivity:'base' })
-        || Number(first.fireworks) - Number(second.fireworks)
+        || first.marker.localeCompare(second.marker)
         || first.variant - second.variant
         || clean(firstRoute).localeCompare(clean(secondRoute), undefined, { numeric:true, sensitivity:'base' });
 }
 function exportCrosslinkRouteLabel(route) {
     const order = exportRouteOrder(route);
-    return order.variant === 2 ? `${order.fireworks ? '(F)' : ''}N${order.base}` : clean(route);
+    return order.variant === 2 ? `${order.marker ? `(${order.marker})` : ''}N${order.base}` : clean(route);
 }
 function operatingDayOrder(profile) {
     const normalized = clean(profile).toUpperCase().replace(/\s+/g, '');
@@ -490,7 +490,7 @@ async function exportPdf() {
     });
     const baseRouteForTrip = trip => {
         const routeOrder = exportRouteOrder(trip.route);
-        return routeOrder.variant === 1 || routeOrder.fireworks ? (clean(trip.route) || trip.route) : (routeOrder.base || trip.route);
+        return routeOrder.variant === 1 || routeOrder.marker ? (clean(trip.route) || trip.route) : (routeOrder.base || trip.route);
     };
     const dutiesByDutyKey = new Map();
     uniqueReportTrips.forEach(trip => {
@@ -741,19 +741,24 @@ function isTwentyFourHourContinuation(config) {
         || marker.test(clean(config?.operatingProfile))
         || marker.test(clean(config?.userDisplayName));
 }
-// Fireworks (NYE) services are marked "(F)" or with an F suffix on the route number, e.g. "388F"
-function isFireworksConfig(config) {
-    return [config?.routeName, config?.destinationName, config?.operatingProfile, config?.userDisplayName].some(value => /\(F\)/i.test(clean(value)))
-        || [config?.routeName, config?.userDisplayName].some(value => /^(\(N\)\s*)?N?\d+F\b/i.test(clean(value)));
+// Special services are kept separate: "(F)"/"388F" (fireworks) and "(G)"/"388G". Returns 'F', 'G' or ''.
+function specialMarker(config) {
+    return ['F', 'G'].find(letter =>
+        [config?.routeName, config?.destinationName, config?.operatingProfile, config?.userDisplayName].some(value => clean(value).toUpperCase().includes(`(${letter})`))
+        || [config?.routeName, config?.userDisplayName].some(value => new RegExp(`^(\\(N\\)\\s*)?N?\\d+${letter}\\b`, 'i').test(clean(value)))) || '';
+}
+function specialPrefix(config) {
+    const marker = specialMarker(config);
+    return marker ? `(${marker})` : '';
 }
 function unmarkedRouteName(route) {
-    return clean(route).replace(/\([NF]\)\s*/gi, '').replace(/^(N?\s*\d+)F\b/i, '$1');
+    return clean(route).replace(/\([NFG]\)\s*/gi, '').replace(/^(N?\s*\d+)[FG]\b/i, '$1');
 }
 function isNightConfig(config) {
     return /^N\s*\d+\b/i.test(unmarkedRouteName(config?.routeName)) || isTwentyFourHourContinuation(config);
 }
 function serviceType(config) {
-    return `${isFireworksConfig(config) ? 'fireworks-' : ''}${isNightConfig(config) ? 'night' : 'day'}`;
+    return `${specialPrefix(config)}${isNightConfig(config) ? 'night' : 'day'}`;
 }
 function routeNumberForCrosslink(config) {
     return unmarkedRouteName(config?.routeName).replace(/^N\s*/i, '').replace(/\s+/g, '').toUpperCase();
@@ -1010,7 +1015,7 @@ async function suggestNightCrosslinks() {
     const directions = crosslinkDirectionConfigs().filter(config => !isNightConfig(config));
     const routeNumbers = new Set(directions.map(routeNumberForCrosslink).filter(Boolean));
     const nightConfigs = configs.filter(config => isNightConfig(config) && routeNumbers.has(routeNumberForCrosslink(config))
-        && isFireworksConfig(config) === isFireworksConfig(selectedConfig));
+        && specialMarker(config) === specialMarker(selectedConfig));
     if (!directions.length || !nightConfigs.length) return 'A normal route direction and a saved night-route configuration are required.';
     await Promise.all(nightConfigs.map(config => loadLiveRouteEntries(config.routeName)));
     const candidates = [];
@@ -1623,7 +1628,7 @@ function crosslinkRouteMarker(config) {
     const route = unmarkedRouteName(config?.routeName);
     if (!route) return 'Route';
     const marker = isTwentyFourHourContinuation(config) && !/^N/i.test(route) ? `N${route}` : route;
-    return isFireworksConfig(config) ? `(F)${marker}` : marker;
+    return `${specialPrefix(config)}${marker}`;
 }
 function isCrosslinkTargetTrip(config, trip) {
     return configs.some(ownerConfig => storedCrosslinksFor(ownerConfig).some(crosslink => {
@@ -1795,7 +1800,7 @@ function groupedDraftConfigs() {
     });
     return [...grouped.values()].sort((first, second) =>
         routeNumberForCrosslink(first).localeCompare(routeNumberForCrosslink(second), undefined, { numeric:true, sensitivity:'base' })
-        || Number(isFireworksConfig(first)) - Number(isFireworksConfig(second))
+        || specialMarker(first).localeCompare(specialMarker(second))
         || Number(isNightConfig(first)) - Number(isNightConfig(second))
         || clean(first.operatingProfile).localeCompare(clean(second.operatingProfile), undefined, { numeric:true, sensitivity:'base' })
     );

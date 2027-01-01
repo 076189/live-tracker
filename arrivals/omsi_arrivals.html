@@ -1073,6 +1073,17 @@ function extractDestinationNameFromRule(ruleDestination) {
                 const routeSpecificOverride = globalOperationalOverrides[dateStringYYYYMMDD][busData.lineName];
                 dayCodesForThisBus = routeSpecificOverride.split(',').map(p => p.trim()).filter(p => p);
             }
+            // The NYE timetable's 00:00-03:59 trips carry on the night into New Year's Day
+            if (dayOffsetFromFile === 0 && hrs < 4 && nowForProcessing.getHours() < earlyMorningThresholdHours) {
+                const previousDay = new Date(scheduleDate);
+                previousDay.setDate(previousDay.getDate() - 1);
+                const previousKey = `${previousDay.getFullYear()}-${String(previousDay.getMonth() + 1).padStart(2, '0')}-${String(previousDay.getDate()).padStart(2, '0')}`;
+                const previousOverride = globalOperationalOverrides[previousKey];
+                const previousCodes = typeof previousOverride === 'string' ? previousOverride : previousOverride?.[busData.lineName];
+                if (String(previousCodes || '').split(',').some(code => code.trim() === 'New Years Eve')) {
+                    dayCodesForThisBus = ['New Years Eve'];
+                }
+            }
             const busOpCodesLower = busData.OperatingProfile.split(',').map(c => c.trim().toLowerCase());
             const dayCodesLower = dayCodesForThisBus.map(c => c.toLowerCase());
             if (!busOpCodesLower.some(boc => dayCodesLower.includes(boc))) { return null; }

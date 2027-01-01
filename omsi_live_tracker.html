@@ -1026,12 +1026,9 @@
             cachedRouteEntries = [];
         }
         
-        const applicableCodesArray = getCodesForCalendarDay(new Date(), normalizedRouteKey);
-        const applicableCodesForToday = new Set(applicableCodesArray);
-        
         const filteredCachedEntries = cachedRouteEntries.filter(entry => {
             if (!entry || !entry.OperatingProfiles || !Array.isArray(entry.OperatingProfiles)) return false;
-            return entry.OperatingProfiles.some(prof => applicableCodesForToday.has(prof));
+            return isProfileActiveNow(entry, entry.OperatingProfiles, normalizedRouteKey);
         });
         
         if (filteredCachedEntries.length > 0) {
@@ -1060,15 +1057,11 @@
                 const flatEntries = flattenSingleRouteData(routeKey, routeData);
                 saveRouteScheduleToCache(routeKey, flatEntries);
                 
-                const applicableCodesArray = getCodesForCalendarDay(new Date(), routeKey);
-                const applicableCodesForToday = new Set(applicableCodesArray);
-                
                 const filteredEntries = flatEntries.filter(entry => {
                     if (!entry || !entry.OperatingProfiles || !Array.isArray(entry.OperatingProfiles)) return false;
-                    return entry.OperatingProfiles.some(prof => applicableCodesForToday.has(prof));
+                    return isProfileActiveNow(entry, entry.OperatingProfiles, routeKey);
                 });
                 
-                localScheduleData = localScheduleData.filter(e => String(e.lineName).toUpperCase() !== routeKey.toUpperCase());
                 localScheduleData.push(...filteredEntries);
 
                 if (currentRouteFilter) generateVehicleBlocks(localScheduleData);
@@ -1142,9 +1135,6 @@
         const cachedSchedules = loadRouteScheduleCache();
         const cachedAllEntries = [];
         
-        const applicableCodesArray = getCodesForCalendarDay(new Date());
-        const applicableCodesForToday = new Set(applicableCodesArray);
-        
         rareRouteKeys.forEach(routeKey => {
             if (Array.isArray(cachedSchedules[routeKey])) {
                 const filteredEntries = cachedSchedules[routeKey].filter(entry => {
@@ -1152,7 +1142,7 @@
                     const profiles = Array.isArray(entry.OperatingProfiles) 
                         ? entry.OperatingProfiles 
                         : (entry.OperatingProfile ? [entry.OperatingProfile] : []);
-                    return profiles.some(prof => applicableCodesForToday.has(prof));
+                    return isProfileActiveNow(entry, profiles, routeKey);
                 });
                 cachedAllEntries.push(...filteredEntries);
             }
@@ -1196,14 +1186,12 @@
                 const flatEntries = flattenSingleRouteData(routeKey, snapshot.val());
                 saveRouteScheduleToCache(routeKey, flatEntries);
                 
-                const applicableCodesArray = getCodesForCalendarDay(new Date(), routeKey);
-                const applicableCodesForToday = new Set(applicableCodesArray);
                 const filteredEntries = flatEntries.filter(entry => {
                     if (!entry || (!entry.OperatingProfiles && !entry.OperatingProfile)) return true;
                     const profiles = Array.isArray(entry.OperatingProfiles) 
                         ? entry.OperatingProfiles 
                         : (entry.OperatingProfile ? [entry.OperatingProfile] : []);
-                    return profiles.some(prof => applicableCodesForToday.has(prof));
+                    return isProfileActiveNow(entry, profiles, routeKey);
                 });
                 
                 localScheduleData = localScheduleData.filter(e => String(e.lineName || '').toUpperCase() !== routeKey);
@@ -2938,6 +2926,20 @@
             }catch(e){}
         }
         return false; 
+    }
+
+    // Early-morning trips with a DayOffset still belong to yesterday's service day (e.g. NYE after midnight)
+    function isProfileActiveNow(entry, profiles, routeName) {
+        const now = new Date();
+        const matchesDay = date => {
+            const codes = getCodesForCalendarDay(date, routeName);
+            return profiles.some(prof => codes.includes(prof));
+        };
+        if (matchesDay(now)) return true;
+        if (!(Number(entry.DayOffset) > 0) || now.getHours() >= earlyMorningThresholdHours) return false;
+        const yesterday = new Date(now);
+        yesterday.setDate(now.getDate() - 1);
+        return matchesDay(yesterday);
     }
 
     function getCodesForCalendarDay(dateObj, routeName = null) { 

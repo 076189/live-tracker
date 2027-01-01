@@ -1128,9 +1128,13 @@ function allowsShortStand(config) {
     const enabledDirections = config?.runningPoolSettings?.shortStandDirectionKeys;
     return Array.isArray(enabledDirections) && enabledDirections.includes(config.key);
 }
-function populateShortStandDirections(paired, config) {
-    // Ensure the array matches the visual order of the tables rendered on screen
-    const directions = [paired, config].filter(Boolean);
+function selectedShortStandDirectionKeys() {
+    return [1, 2].map(index => $(`short-stand-direction-${index}`))
+        .filter(input => !input.disabled && input.checked && input.dataset.configKey)
+        .map(input => input.dataset.configKey);
+}
+function populateShortStandDirections(config, paired) {
+    const directions = [config, paired].filter(Boolean);
     
     for (let i = 1; i <= 2; i++) {
         const input = $(`short-stand-direction-${i}`);
@@ -1139,6 +1143,8 @@ function populateShortStandDirections(paired, config) {
         
         if (!targetConfig) {
             input.disabled = true;
+            input.checked = false;
+            delete input.dataset.configKey;
             label.textContent = `Allow 0-4 min stand`;
             continue;
         }
@@ -1179,7 +1185,11 @@ function buildDirectionEvents(config, paired, entries) {
             let end = minutesFromTime(lastStopTimeForTrip(directionConfig, trip, entries));
             if (!Number.isFinite(end)) end = start;
             while (end < start) end += 1440;
-            events.push({ config: directionConfig, trip, directionIndex, start, end, minimumStand: allowsShortStand(directionConfig) ? 0 : 5, ...termini });
+            const fullTermini = configTermini(group[0]);
+            const shortStandAtTerminus = allowsShortStand(directionConfig) || (directionConfig !== group[0]
+                && allowsShortStand(group[0])
+                && terminiMatch(termini.endStop, termini.endTerminus, fullTermini.endStop, fullTermini.endTerminus));
+            events.push({ config: directionConfig, trip, directionIndex, start, end, minimumStand: shortStandAtTerminus ? 0 : 5, ...termini });
         });
     });
     events.sort((a, b) => a.start - b.start);
@@ -1418,7 +1428,7 @@ function assignRunningNumbersInOrder(config, paired, entries, dutyRuns = []) {
                     ? Boolean(paired)
                     : locationsAreKnown && terminiMatch(duty.endStop, duty.endTerminus, event.startStop, event.startTerminus);
                 if (!duty.reserved && !isRunningNumberReservedForEvent(dutyRuns[candidateIndex], event, incomingRunReservations)
-                    && canContinueAtTerminus && (event.start - duty.end) >= event.minimumStand && duty.end > latestEligibleEnd) {
+                    && canContinueAtTerminus && (event.start - duty.end) >= duty.minimumStand && duty.end > latestEligibleEnd) {
                     dutyIndex = candidateIndex;
                     latestEligibleEnd = duty.end;
                 }
@@ -1434,21 +1444,22 @@ function assignRunningNumbersInOrder(config, paired, entries, dutyRuns = []) {
                     reservedByName: isRunningNumberReservedForEvent(dutyRuns[i], event, incomingRunReservations),
                     changesDirection: duty.directionIndex !== event.directionIndex,
                     canContinueAtTerminus: (duty.directionIndex !== event.directionIndex) ? Boolean(paired) : (Boolean(duty.endTerminus && event.startTerminus) && terminiMatch(duty.endStop, duty.endTerminus, event.startStop, event.startTerminus)),
-                    standOk: (event.start - duty.end) >= event.minimumStand
+                    standOk: (event.start - duty.end) >= duty.minimumStand
                 }))
             });
         }
         if (dutyIndex === -1) {
             dutyIndex = 0;
             while (duties[dutyIndex] || isRunningNumberReservedForEvent(dutyRuns[dutyIndex], event, incomingRunReservations)) dutyIndex++;
-            duties[dutyIndex] = { directionIndex: event.directionIndex, end: event.end, endTerminus: event.endTerminus, endStop: event.endStop, reserved:false };
+            duties[dutyIndex] = { directionIndex: event.directionIndex, end: event.end, minimumStand: event.minimumStand, endTerminus: event.endTerminus, endStop: event.endStop, reserved:false };
         } else if (duties[dutyIndex]) {
             duties[dutyIndex].directionIndex = event.directionIndex;
             duties[dutyIndex].end = event.end;
+            duties[dutyIndex].minimumStand = event.minimumStand;
             duties[dutyIndex].endTerminus = event.endTerminus;
             duties[dutyIndex].endStop = event.endStop;
         } else {
-            duties[dutyIndex] = { directionIndex: event.directionIndex, end: event.end, endTerminus: event.endTerminus, endStop: event.endStop, reserved:false };
+            duties[dutyIndex] = { directionIndex: event.directionIndex, end: event.end, minimumStand: event.minimumStand, endTerminus: event.endTerminus, endStop: event.endStop, reserved:false };
         }
         if (returningReservation) duties[dutyIndex].reserved = false;
         const sourceReservation = reservations.get(eventId);
@@ -1568,7 +1579,7 @@ function suggest(config, entries) {
     const shortPoolNotice = runningCycle.length < requiredDuties ? ` Add ${requiredDuties - runningCycle.length} more run number(s) to the duty run order.` : '';
     const shortStandDestinations = [dutyPrimaryConfig, paired].filter(directionConfig => allowsShortStand(directionConfig)).map(directionConfig => clean(directionConfig.destinationName) || 'selected direction');
     const standRule = shortStandDestinations.length
-        ? `Stand rule: 5 minutes minimum, except 0-4 minutes towards ${shortStandDestinations.join(' and ')}.`
+        ? `Stand rule: 5 minutes minimum, except 0-4 minutes at ${shortStandDestinations.join(' and ')}.`
         : 'Stand rule: 7-20 minutes preferred, 5 minutes minimum.';
     $('suggestion-context').textContent = `${selectedTrips.length} trip row(s); ${requiredDuties} vehicle duty/duties required; ${runningCycle.length} running number(s) named. ${standRule}${shortPoolNotice}`;
     renderSuggestedTables(config, routeEntries);
@@ -1888,13 +1899,10 @@ $('pvr-input').addEventListener('input', event => { event.target.dataset.manuall
 ['short-stand-direction-1', 'short-stand-direction-2'].forEach(id => {
     $(id).addEventListener('change', () => {
         if (!selectedConfig) return;
-        const paired = findPairedConfig(selectedConfig);
-        const directions = [selectedConfig, paired].filter(Boolean);
-        
-        // Collect keys directly from whichever checkboxes are ticked based on their bound configKey
-        const shortStandDirectionKeys = directions.filter((_, idx) => {
-            return $(`short-stand-direction-${idx + 1}`).checked;
-        }).map((_, idx) => $(`short-stand-direction-${idx + 1}`).dataset.configKey).filter(Boolean);
+        const primaryConfig = findFullRouteConfigFor(selectedConfig) || selectedConfig;
+        const paired = findPairedConfig(primaryConfig);
+        const directions = [primaryConfig, paired].filter(Boolean);
+        const shortStandDirectionKeys = selectedShortStandDirectionKeys();
 
         directions.forEach(dirConfig => {
             dirConfig.runningPoolSettings = { ...(dirConfig.runningPoolSettings || {}), shortStandDirectionKeys };
@@ -2056,13 +2064,13 @@ function crosslinkHandoverWarnings(crosslink, updatedTripDetailsByConfig) {
     const warnings = [];
     let linkedStart = linkedEvent.start;
     while (linkedStart < fromEvent.end) linkedStart += 1440;
-    if (linkedStart - fromEvent.end < linkedEvent.minimumStand) warnings.push('The selected linked-route trip starts before its permitted turnaround time.');
+    if (linkedStart - fromEvent.end < fromEvent.minimumStand) warnings.push('The selected linked-route trip starts before its permitted turnaround time.');
     let linkedEnd = linkedEvent.end;
     while (linkedEnd < linkedStart) linkedEnd += 1440;
     if (returnEvent) {
         let returnStart = returnEvent.start;
         while (returnStart < linkedEnd) returnStart += 1440;
-        if (returnStart - linkedEnd < returnEvent.minimumStand) warnings.push('The selected return trip starts before its permitted turnaround time.');
+        if (returnStart - linkedEnd < linkedEvent.minimumStand) warnings.push('The selected return trip starts before its permitted turnaround time.');
     }
     return warnings;
 }
@@ -2162,7 +2170,7 @@ function runningNumberConflicts(directionConfigs, updatedTripDetailsByConfig) {
     });
     intervalsByRun.forEach((intervals, run) => {
         intervals.sort((a, b) => a.start - b.start);
-        if (intervals.some((interval, index) => index && interval.start < intervals[index - 1].end + interval.minimumStand)) overlapWarnings.push(`${run}: overlapping or below its permitted turnaround time in this route`);
+        if (intervals.some((interval, index) => index && interval.start < intervals[index - 1].end + intervals[index - 1].minimumStand)) overlapWarnings.push(`${run}: overlapping or below its permitted turnaround time in this route`);
     });
     return otherRouteConflicts.concat(overlapWarnings);
 }
@@ -2189,10 +2197,7 @@ $('save-running-button').addEventListener('click', async () => {
         prefix: clean($('running-prefix').value),
         start: clean($('running-start').value),
         order: clean($('running-pattern').value),
-        shortStandDirectionKeys: [
-            $('short-stand-direction-1').checked ? primaryConfig.key : '',
-            $('short-stand-direction-2').checked && paired?.key ? paired.key : ''
-        ].filter(Boolean),
+        shortStandDirectionKeys: selectedShortStandDirectionKeys(),
         crosslinks: crosslinksFor().map(crosslink => ({ ...crosslink }))
     };
     const updates = {};
@@ -2325,10 +2330,7 @@ $('save-as-draft-button').addEventListener('click', async () => {
         prefix: clean($('running-prefix').value),
         start: clean($('running-start').value),
         order: clean($('running-pattern').value),
-        shortStandDirectionKeys: [
-            $('short-stand-direction-1').checked ? primaryConfig.key : '',
-            $('short-stand-direction-2').checked && paired?.key ? paired.key : ''
-        ].filter(Boolean),
+        shortStandDirectionKeys: selectedShortStandDirectionKeys(),
         crosslinks: crosslinksFor().map(crosslink => ({ ...crosslink }))
     };
     const updatedTripDetailsByConfig = new Map();

@@ -1062,6 +1062,7 @@
                     return isProfileActiveNow(entry, entry.OperatingProfiles, routeKey);
                 });
                 
+                localScheduleData = localScheduleData.filter(e => String(e.lineName).toUpperCase() !== routeKey.toUpperCase());
                 localScheduleData.push(...filteredEntries);
 
                 if (currentRouteFilter) generateVehicleBlocks(localScheduleData);
@@ -2935,10 +2936,15 @@
             const codes = getCodesForCalendarDay(date, routeName);
             return profiles.some(prof => codes.includes(prof));
         };
-        if (matchesDay(now)) return true;
-        if (!(Number(entry.DayOffset) > 0) || now.getHours() >= earlyMorningThresholdHours) return false;
         const yesterday = new Date(now);
         yesterday.setDate(now.getDate() - 1);
+        const afterNye = now.getHours() < earlyMorningThresholdHours && getCodesForCalendarDay(yesterday, routeName).includes("New Years Eve");
+        if (matchesDay(now)) {
+            // NYE's after-midnight trips replace the new day's until the last one has run
+            return !(afterNye && !(Number(entry.DayOffset) > 0) && String(entry.scheduledTime).padStart(5, "0") <= "01:15"
+                && !profiles.includes("New Years Eve"));
+        }
+        if (!(Number(entry.DayOffset) > 0) || now.getHours() >= earlyMorningThresholdHours) return false;
         return matchesDay(yesterday);
     }
 

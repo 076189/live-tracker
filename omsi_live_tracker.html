@@ -1301,6 +1301,10 @@
             else if (todayCodes.some(boc => busOpCodesLower.includes(boc))) determinedOperationalDayDate = new Date(todayCalDateForCheck);
         }
         if (!determinedOperationalDayDate && todayCodes.some(boc => busOpCodesLower.includes(boc))) determinedOperationalDayDate = new Date(todayCalDateForCheck);
+        if (dayOffsetFromFile === 0 && isNyeNightStillRunning(hrs, busEntry.lineName, nowForProcessing)) {
+            determinedOperationalDayDate = busOpCodesLower.includes("new years eve") ? new Date(todayCalDateForCheck) : null;
+            if (!determinedOperationalDayDate) return { finalAdjustedSchedTime: null, timeToStationInSeconds: Infinity, arrivalText: "?" };
+        }
         const lateEveningThresholdHours = 23;
         if (!determinedOperationalDayDate && dayOffsetFromFile === 0 && nowForProcessing.getHours() < earlyMorningThresholdHours) {
             const yesterdayCalDateCheck = new Date(nowForProcessing);
@@ -2938,14 +2942,20 @@
         };
         const yesterday = new Date(now);
         yesterday.setDate(now.getDate() - 1);
-        const afterNye = now.getHours() < earlyMorningThresholdHours && getCodesForCalendarDay(yesterday, routeName).includes("New Years Eve");
-        if (matchesDay(now)) {
-            // NYE's after-midnight trips replace the new day's until the last one has run
-            return !(afterNye && !(Number(entry.DayOffset) > 0) && String(entry.scheduledTime).padStart(5, "0") <= "01:15"
-                && !profiles.includes("New Years Eve"));
+        if (!(Number(entry.DayOffset) > 0) && isNyeNightStillRunning(parseInt(entry.scheduledTime, 10), routeName, now)) {
+            return matchesDay(yesterday);
         }
+        if (matchesDay(now)) return true;
         if (!(Number(entry.DayOffset) > 0) || now.getHours() >= earlyMorningThresholdHours) return false;
         return matchesDay(yesterday);
+    }
+
+    // The NYE timetable's 00:00-03:59 trips carry on the night into New Year's Day
+    function isNyeNightStillRunning(tripHour, routeName, now) {
+        if (now.getHours() >= earlyMorningThresholdHours || !(tripHour < 4)) return false;
+        const yesterday = new Date(now);
+        yesterday.setDate(now.getDate() - 1);
+        return getCodesForCalendarDay(yesterday, routeName).includes("New Years Eve");
     }
 
     function getCodesForCalendarDay(dateObj, routeName = null) { 

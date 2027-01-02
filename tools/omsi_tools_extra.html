@@ -4872,9 +4872,7 @@ async function loadOperatorChanges_ExtraPage() {
 function renderOperatorChangesList_ExtraPage() {
     if (!rocChangesList_el_extra) return;
 
-    // Only show changes that haven't taken effect yet - once a date is today or in the past,
-    // it's already reflected as the current operator (route tiles, Live Tracker) via
-    // roc_getCurrentOperatorForRoute_ExtraPage, so it no longer needs to appear in this list.
+    // Only upcoming changes are listed; past ones are already shown on the route tiles.
     const todayStr = getYYYYMMDD_ExtraPage(new Date());
     const sortedDates = Object.keys(routeOperatorChangesByDate_extra)
         .filter(dateStr => dateStr > todayStr)
@@ -5015,6 +5013,26 @@ async function rocAddChange_ExtraPage() {
         
         rocAddStatus_el_extra.textContent = `✓ Added: ${selectedRoutes.join(', ')} → ${operator} from ${roc_formatDateDDMMYYYY_ExtraPage(dateStr)}`;
         rocAddStatus_el_extra.style.color = '#2ecc71';
+
+        const todayStr = getYYYYMMDD_ExtraPage(new Date());
+        const overrides = selectedRoutes.flatMap(route => Object.keys(routeOperatorChangesByDate_extra)
+            .filter(later => later > dateStr && later <= todayStr && routeOperatorChangesByDate_extra[later][route])
+            .map(later => ({ route, date: later })));
+        if (overrides.length > 0) {
+            rocAddStatus_el_extra.textContent += '. Saved, but a later change still applies:';
+            rocAddStatus_el_extra.style.color = '#f1c40f';
+            // Past changes aren't listed, so offer their removal here.
+            overrides.forEach(({ route, date }) => {
+                const button = document.createElement('button');
+                button.className = 'button micro';
+                button.textContent = `Delete ${route} → ${routeOperatorChangesByDate_extra[date][route]} on ${roc_formatDateDDMMYYYY_ExtraPage(date)}`;
+                button.addEventListener('click', async () => {
+                    await rocDeleteChange_ExtraPage(date, route);
+                    if (!routeOperatorChangesByDate_extra[date]?.[route]) button.remove();
+                });
+                rocAddStatus_el_extra.append(' ', button);
+            });
+        }
         
         // Clear form
         rocEffectiveDate_el_extra.value = '';
@@ -5054,6 +5072,7 @@ async function rocDeleteChange_ExtraPage(dateStr, route) {
             }
             
             renderOperatorChangesList_ExtraPage();
+            rocRenderRouteTiles_ExtraPage();
         }
     } catch (error) {
         console.error('Error deleting operator change:', error);

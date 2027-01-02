@@ -810,7 +810,7 @@ align-items: center;
 
                     <div style="margin-top:0.75rem; border-left:4px solid #4CDBE6; padding-left:0.75rem;">
                         <h4 style="margin:0 0 0.4rem 0;">Garage Allocations</h4>
-                        <p style="font-size:0.9em; opacity:0.8; margin:0 0 0.5rem 0;">One vehicle per line: Fleet Number, then Tab, then Registration (pastes straight from Excel). Running numbers belong to Garage 1 unless you move them to Garage 2 or 3.</p>
+                        <p style="font-size:0.9em; opacity:0.8; margin:0 0 0.5rem 0;">One vehicle per line: Fleet Number, then Tab, then Registration (pastes straight from Excel). Choose a garage for each running number under each operating profile.</p>
                         <div style="display:flex; flex-wrap:wrap; gap:0.75rem;">
                             <div style="flex:1 1 220px;">
                                 <input type="text" id="vehicleAllocGarageName1_extra" class="schedule-generator-input" placeholder="Garage 1 name">
@@ -835,7 +835,7 @@ align-items: center;
                             </div>
                         </div>
                         <label style="display:block; margin-top:0.5rem;">Running Numbers (first - last departure shown):</label>
-                        <div id="vehicleAllocGarageRunningList_extra" style="display:flex; flex-wrap:wrap; gap:0.4rem 1rem; max-height:260px; overflow-y:auto;"></div>
+                        <div id="vehicleAllocGarageRunningList_extra" style="max-height:360px; overflow-y:auto;"></div>
                     </div>
 
                     <div class="form-field-group" style="margin-top:0.75rem;">
@@ -3681,7 +3681,13 @@ async function loadLiveRouteEntries_ExtraPage(routeKey) {
     const { database, dbGet, dbRef } = window.firebaseOMSI;
     try {
         const snapshot = await dbGet(dbRef(database, `${FB_PATH_SCHEDULES_BY_ROUTE}/${routeKey}`));
-        const entries = flattenRouteSchedule_ExtraPage(snapshot.val());
+        const entries = Object.entries(snapshot.val() || {}).flatMap(([profile, destinations]) =>
+            Object.values(destinations || {}).flatMap(destination =>
+                (Array.isArray(destination?.entries) ? destination.entries : [])
+                    .filter(Boolean)
+                    .map(entry => ({ ...entry, OperatingProfile: entry.OperatingProfile || entry.operatingProfile || profile }))
+            )
+        );
         liveRouteEntries_extra.set(routeKey, entries.concat(await loadRsgOnlyEntries_ExtraPage(routeKey, entries)));
         return true;
     } catch (error) {
@@ -3694,15 +3700,23 @@ async function loadLiveRouteEntries_ExtraPage(routeKey) {
 async function loadRsgOnlyEntries_ExtraPage(routeKey, liveEntries) {
     const { database, dbGet, dbRef } = window.firebaseOMSI;
     const runOf = value => String(value || '').trim().toUpperCase();
-    const liveRuns = new Set(liveEntries.map(entry => runOf(entry.runningNumber)));
+    const profilesOrUnspecified = value => {
+        const profiles = allocationProfiles_ExtraPage(value);
+        return profiles.length ? profiles : [''];
+    };
+    const liveRuns = new Set(liveEntries.flatMap(entry =>
+        profilesOrUnspecified(entry.OperatingProfile || entry.operatingProfile)
+            .map(profile => JSON.stringify([profile.toUpperCase(), runOf(entry.runningNumber)]))
+    ));
     try {
         const snapshot = await dbGet(dbRef(database, 'rsgConfigs'));
         return Object.values(snapshot.val() || {})
             .filter(config => runOf(config && config.routeName).replace(/\([NF]\)\s*/g, '') === routeKey)
-            .flatMap(config => Object.values(config.tripDetails || {}))
-            .filter(trip => trip && runOf(trip.runningNumber) && !liveRuns.has(runOf(trip.runningNumber)))
-            // Times before 04:00 belong to the end of the service day
-            .map(trip => ({ runningNumber: trip.runningNumber, scheduledTime: trip.time, DayOffset: parseInt(trip.time, 10) < 4 ? 1 : 0 }));
+            .flatMap(config => profilesOrUnspecified(config.operatingProfile).flatMap(profile =>
+                Object.values(config.tripDetails || {})
+                    .filter(trip => trip && runOf(trip.runningNumber) && !liveRuns.has(JSON.stringify([profile.toUpperCase(), runOf(trip.runningNumber)])))
+                    .map(trip => ({ runningNumber: trip.runningNumber, scheduledTime: trip.time, OperatingProfile: profile, DayOffset: parseInt(trip.time, 10) < 4 ? 1 : 0 }))
+            ));
     } catch (error) {
         console.error('[Vehicle Allocations] Could not load RSG running numbers:', error);
         return [];
@@ -3863,7 +3877,7 @@ function populateVehicleAllocFormForRoute_ExtraPage() {
         if (!loaded || selectVehicleAllocRoute_el_extra.value.toUpperCase() !== routeKey) return;
         populateSubRunningSelect_ExtraPage(routeKey);
         // Keep anything picked or typed while the live data was loading
-        renderGarageRunningList_ExtraPage(routeKey, readGarageAllocations_ExtraPage());
+        renderGarageRunningList_ExtraPage(routeKey, readGarageAllocations_ExtraPage(), readProfileGarageAssignments_ExtraPage());
     });
 }
 
@@ -3871,9 +3885,17 @@ function getAllGarageVehicles_ExtraPage(alloc) {
     return Object.values((alloc && alloc.garages) || {}).flatMap(garage => [...(garage.vehicles || []), ...(garage.rareVehicles || [])]);
 }
 
+function allocationProfiles_ExtraPage(value) {
+    return String(value || '').split(',').map(profile => profile.trim()).filter(Boolean);
+}
+
 function getRunningNumberTimes_ExtraPage(routeKey) {
-    const times = new Map();
+    const profiles = new Map();
     getRouteEntries_ExtraPage(routeKey).forEach(entry => {
+        const runningNumber = String(entry.runningNumber || '').trim().toUpperCase();
+        if (!runningNumber) return;
+        const entryProfiles = allocationProfiles_ExtraPage(entry.OperatingProfile || entry.operatingProfile);
+        if (!entryProfiles.length) entryProfiles.push('');
         const text = String(entry.scheduledTime || '').trim();
         const parts = text.match(/^(\d{1,2}):(\d{2})/);
         let minutes = parts ? Number(parts[1]) * 60 + Number(parts[2]) : NaN;
@@ -3881,12 +3903,15 @@ function getRunningNumberTimes_ExtraPage(routeKey) {
             const fraction = parseFloat(text);
             if (fraction >= 0 && fraction < 1) minutes = Math.round(fraction * 1440);
         }
-        if (!Number.isFinite(minutes)) return;
-        const runningNumber = String(entry.runningNumber || '').trim().toUpperCase();
-        if (!times.has(runningNumber)) times.set(runningNumber, []);
-        times.get(runningNumber).push(minutes + (parseInt(entry.DayOffset || '0', 10) || 0) * 1440);
+        entryProfiles.forEach(profile => {
+            const key = profile.toUpperCase();
+            if (!profiles.has(key)) profiles.set(key, { name: profile, times: new Map() });
+            const times = profiles.get(key).times;
+            if (!times.has(runningNumber)) times.set(runningNumber, []);
+            if (Number.isFinite(minutes)) times.get(runningNumber).push(minutes + (parseInt(entry.DayOffset || '0', 10) || 0) * 1440);
+        });
     });
-    return times;
+    return profiles;
 }
 
 function populateGarageAllocations_ExtraPage(routeKey, alloc) {
@@ -3899,18 +3924,24 @@ function populateGarageAllocations_ExtraPage(routeKey, alloc) {
         document.getElementById(`vehicleAllocGarageVehicles${slot}_extra`).value = vehiclesToTextareaValue_ExtraPage(garage.vehicles);
         document.getElementById(`vehicleAllocGarageRare${slot}_extra`).value = vehiclesToTextareaValue_ExtraPage(garage.rareVehicles);
     });
-    renderGarageRunningList_ExtraPage(routeKey, garages);
+    renderGarageRunningList_ExtraPage(routeKey, garages, (alloc && alloc.profileGarageAssignments) || []);
 }
 
-function renderGarageRunningList_ExtraPage(routeKey, garages) {
+function renderGarageRunningList_ExtraPage(routeKey, garages, profileAssignments) {
     const list = document.getElementById('vehicleAllocGarageRunningList_extra');
     if (!list) return;
     const assigned = new Map();
+    const assignedByProfile = new Map();
+    Object.values(profileAssignments || {}).forEach(item => {
+        const profile = String(item?.profile || '').trim().toUpperCase();
+        const runningNumber = String(item?.runningNumber || '').trim().toUpperCase();
+        if (profile && runningNumber && ['g1', 'g2', 'g3'].includes(item.garage)) assignedByProfile.set(JSON.stringify([profile, runningNumber]), item.garage);
+    });
     const garageSelects = [];
     const slots = [1, 2, 3].map(slot => {
         const garage = garages[`g${slot}`] || {};
         const nameInput = document.getElementById(`vehicleAllocGarageName${slot}_extra`);
-        (garage.runningNumbers || []).forEach(runningNumber => assigned.set(runningNumber, `g${slot}`));
+        (garage.runningNumbers || []).forEach(runningNumber => assigned.set(String(runningNumber).trim().toUpperCase(), `g${slot}`));
         // Keep the dropdown labels in step with the garage names as they're typed
         nameInput.oninput = () => garageSelects.forEach(select => {
             select.options[slot - 1].textContent = nameInput.value.trim() || `Garage ${slot}`;
@@ -3920,41 +3951,78 @@ function renderGarageRunningList_ExtraPage(routeKey, garages) {
 
     list.innerHTML = '';
     if (!routeKey) return;
-    const times = getRunningNumberTimes_ExtraPage(routeKey);
-    const clock = m => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-    const runningNumbers = [...new Set([...times.keys(), ...assigned.keys()])].filter(Boolean)
-        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-    runningNumbers.forEach(runningNumber => {
-        const label = document.createElement('label');
-        label.style.cssText = 'display:flex; align-items:center; gap:0.4rem; margin:0;';
-        const select = document.createElement('select');
-        select.className = 'schedule-generator-input';
-        select.style.cssText = 'width:auto; margin:0;';
-        select.dataset.runningNumber = runningNumber;
-        slots.forEach(slot => select.add(new Option(slot.label, slot.key)));
-        select.value = assigned.get(runningNumber) || '';
-        garageSelects.push(select);
-        const runTimes = times.get(runningNumber);
-        const range = runTimes ? ` (${clock(Math.min(...runTimes))} - ${clock(Math.max(...runTimes))})` : '';
-        label.append(`${runningNumber}${range}`, select);
-        list.appendChild(label);
+    const profiles = getRunningNumberTimes_ExtraPage(routeKey);
+    Object.values(profileAssignments || {}).forEach(item => {
+        const profile = String(item?.profile || '').trim();
+        const runningNumber = String(item?.runningNumber || '').trim().toUpperCase();
+        if (!profile || !runningNumber) return;
+        const key = profile.toUpperCase();
+        if (!profiles.has(key)) profiles.set(key, { name: profile, times: new Map() });
+        if (!profiles.get(key).times.has(runningNumber)) profiles.get(key).times.set(runningNumber, []);
     });
-    if (runningNumbers.length === 0) list.textContent = 'No running numbers found in the timetables for this route.';
+    const knownRuns = new Set([...profiles.values()].flatMap(profile => [...profile.times.keys()]));
+    [...assigned.keys()].filter(run => !knownRuns.has(run)).forEach(run => {
+        if (!profiles.has('')) profiles.set('', { name: '', times: new Map() });
+        profiles.get('').times.set(run, []);
+    });
+    const clock = m => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+    [...profiles.entries()].sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true })).forEach(([profileKey, profile]) => {
+        const section = document.createElement('div');
+        section.style.cssText = 'margin-bottom:0.75rem;';
+        const heading = document.createElement('strong');
+        heading.textContent = profile.name || 'No operating profile';
+        section.appendChild(heading);
+        const rows = document.createElement('div');
+        rows.style.cssText = 'display:flex; flex-wrap:wrap; gap:0.4rem 1rem; margin-top:0.3rem;';
+        [...profile.times.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).forEach(runningNumber => {
+            const label = document.createElement('label');
+            label.style.cssText = 'display:flex; align-items:center; gap:0.4rem; margin:0;';
+            const select = document.createElement('select');
+            select.className = 'schedule-generator-input';
+            select.style.cssText = 'width:auto; margin:0;';
+            select.dataset.runningNumber = runningNumber;
+            select.dataset.profile = profileKey;
+            slots.forEach(slot => select.add(new Option(slot.label, slot.key)));
+            const garage = assignedByProfile.get(JSON.stringify([profileKey, runningNumber])) || assigned.get(runningNumber) || 'g1';
+            select.value = garage === 'g1' ? '' : garage;
+            garageSelects.push(select);
+            const runTimes = profile.times.get(runningNumber);
+            const range = runTimes.length ? ` (${clock(Math.min(...runTimes))} - ${clock(Math.max(...runTimes))})` : '';
+            label.append(`${runningNumber}${range}`, select);
+            rows.appendChild(label);
+        });
+        section.appendChild(rows);
+        list.appendChild(section);
+    });
+    if (profiles.size === 0) list.textContent = 'No running numbers found in the timetables for this route.';
 }
 
 function readGarageAllocations_ExtraPage() {
     const garages = {};
-    const selects = Array.from(document.querySelectorAll('#vehicleAllocGarageRunningList_extra select'));
+    const selects = Array.from(document.querySelectorAll('#vehicleAllocGarageRunningList_extra select')).filter(select => !select.dataset.profile);
+    const routeKey = selectVehicleAllocRoute_el_extra.value.trim().toUpperCase();
+    const existing = vehicleAllocationData_extra[routeKey]?.garages || {};
     const firstName = document.getElementById('vehicleAllocGarageName1_extra').value.trim();
     if (firstName) garages.g1 = { name: firstName };
     [2, 3].forEach(slot => {
         const name = document.getElementById(`vehicleAllocGarageName${slot}_extra`).value.trim();
         const vehicles = parseVehicleTextareaValue_ExtraPage(document.getElementById(`vehicleAllocGarageVehicles${slot}_extra`).value);
         const rareVehicles = parseVehicleTextareaValue_ExtraPage(document.getElementById(`vehicleAllocGarageRare${slot}_extra`).value);
-        const runningNumbers = selects.filter(s => s.value === `g${slot}`).map(s => s.dataset.runningNumber);
+        const editedRuns = new Set(selects.map(select => select.dataset.runningNumber));
+        const runningNumbers = [...(existing[`g${slot}`]?.runningNumbers || []).filter(run => !editedRuns.has(run)), ...selects.filter(s => s.value === `g${slot}`).map(s => s.dataset.runningNumber)];
         if (name || vehicles.length || rareVehicles.length || runningNumbers.length) garages[`g${slot}`] = { name, vehicles, rareVehicles, runningNumbers };
     });
     return garages;
+}
+
+function readProfileGarageAssignments_ExtraPage() {
+    const garages = readGarageAllocations_ExtraPage();
+    const defaults = new Map();
+    ['g2', 'g3'].forEach(key => (garages[key]?.runningNumbers || []).forEach(run => defaults.set(String(run).trim().toUpperCase(), key)));
+    return Array.from(document.querySelectorAll('#vehicleAllocGarageRunningList_extra select'))
+        .filter(select => select.dataset.profile)
+        .map(select => ({ profile: select.dataset.profile, runningNumber: select.dataset.runningNumber, garage: select.value || 'g1' }))
+        .filter(item => item.garage !== (defaults.get(item.runningNumber) || 'g1'));
 }
 
 function renderVehicleAllocationsList_ExtraPage() {
@@ -4009,7 +4077,8 @@ async function handleSaveVehicleAllocation_ExtraPage() {
         rareVehicles: parseVehicleTextareaValue_ExtraPage(vehicleAllocRareTextarea_el_extra ? vehicleAllocRareTextarea_el_extra.value : ''),
         subVehicles: vehicleAllocSubVehicles_extra,
         restrictedVehicles: existing.restrictedVehicles || [],
-        garages: readGarageAllocations_ExtraPage()
+        garages: readGarageAllocations_ExtraPage(),
+        profileGarageAssignments: readProfileGarageAssignments_ExtraPage()
     };
 
     const { database, dbSet, dbRef } = window.firebaseOMSI;

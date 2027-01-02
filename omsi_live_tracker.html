@@ -1646,6 +1646,16 @@
         return shortStartByService;
     }
 
+    // Today's sightings don't count: the server has already logged the working being checked.
+    function isRareFromHistory(logs, routeName, now) {
+        const dayStart = new Date(now);
+        dayStart.setHours(0, 0, 0, 0);
+        const cutoff = now - 60 * 24 * 60 * 60 * 1000;
+        return !logs.some(log => String(log.routeName || '').toUpperCase() === routeName
+            && Number(log.firstSeenAt) < dayStart.getTime()
+            && Number(log.lastSeenAt) >= cutoff);
+    }
+
     async function processAndDisplayAllData() {
         fullServiceRunDataMap.clear();
         serviceInstanceRareCache.clear();
@@ -1739,20 +1749,7 @@
                         } catch (e) {}
                     }
 
-                    let lastSeenTime = 0;
-                    firebaseLogs.forEach(log => {
-                        if (String(log.routeName || '').toUpperCase() === routeUpper) {
-                            const endT = Number(log.lastSeenAt || log.timestamp || 0);
-                            if (endT > lastSeenTime) lastSeenTime = endT;
-                        }
-                    });
-
-                    const sixtyDaysMs = 60 * 24 * 60 * 60 * 1000;
-                    const currentTime = Date.now();
-                    const hasSightingRecord = lastSeenTime > 0;
-                    const isOlderThan60Days = !hasSightingRecord || (currentTime - lastSeenTime > sixtyDaysMs);
-
-                    isRare = isOlderThan60Days;
+                    isRare = isRareFromHistory(firebaseLogs, routeUpper, Date.now());
                     serviceInstanceRareCache.set(rareCacheKey, isRare);
                 }
 

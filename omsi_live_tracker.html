@@ -1656,6 +1656,18 @@
             && Number(log.lastSeenAt) >= cutoff);
     }
 
+    // True while one of the duty's trips is running, or during a short layover between two trips.
+    function isDutyInService(runs, now) {
+        const spans = runs.map(run => {
+            const times = run.stops.map(stop => stop.preciseScheduledDateTime?.getTime()).filter(Number.isFinite);
+            return { start: Math.min(...times), end: Math.max(...times) };
+        });
+        const maxLayover = 30 * 60 * 1000;
+        return spans.some(trip => trip.start <= now && now <= trip.end)
+            || (spans.some(trip => trip.end < now && now - trip.end <= maxLayover)
+                && spans.some(trip => trip.start > now && trip.start - now <= maxLayover));
+    }
+
     async function processAndDisplayAllData() {
         fullServiceRunDataMap.clear();
         serviceInstanceRareCache.clear();
@@ -1910,6 +1922,7 @@
                     nextStopActualTime: selectedBestStop.preciseScheduledDateTime,
                     _timeToNextStopSec: selectedBestStop.timeToStationInSeconds,
                     isRareWorking: selectedRun.isRareWorking,
+                    inService: isDutyInService(runs, nowForProcessing.getTime()),
                     runningNumber: selectedRun.runningNumber || '',
                     curtailment: selectedRun.curtailment,
                     stops: selectedRun.stops
@@ -1940,6 +1953,9 @@
         });
         const displayedVehicleIdentities = new Set();
         currentTrackedServices = Array.from(blockNextActivityMap.values())
+            // Filtered before de-duplicating, so an idle duty can't hide the same bus's active one.
+            .filter(service => !isRarePageActive || (service.isRareWorking && service.inService
+                && getVehicleIdentityKeys(service.assignedFleetNumber, service.assignedRegistration).length > 0))
             .sort((a, b) => {
                 const aIsPast = a._timeToNextStopSec < 0;
                 const bIsPast = b._timeToNextStopSec < 0;
@@ -1952,19 +1968,6 @@
                 identities.forEach(identity => displayedVehicleIdentities.add(identity));
                 return true;
             });
-
-        if (isRarePageActive) {
-            const midnightToday = new Date(nowForProcessing);
-            midnightToday.setHours(24, 0, 0, 0);
-
-            currentTrackedServices = currentTrackedServices.filter(service => {
-                if (!service.isRareWorking) return false;
-                if (service.nextStopActualTime instanceof Date) {
-                    return service.nextStopActualTime.getTime() <= midnightToday.getTime();
-                }
-                return true;
-            });
-        }
 
         currentTrackedServices.sort((a, b) => { 
             const timeA = typeof a._timeToNextStopSec === 'number' ? a._timeToNextStopSec : 99999; 

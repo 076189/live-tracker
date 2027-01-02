@@ -1368,7 +1368,29 @@
         return null;
     }
 
-    function getAssignedVehicle(blockId, routeName, runningNumber) {
+    function getProfileGarageSlot(routeAlloc, runningNumber, entry) {
+        const rules = parseFirebaseListOrMap(routeAlloc?.profileGarageAssignments);
+        if (!rules.length) return null;
+        const tripProfiles = String(entry?.OperatingProfile || entry?.operatingProfile || '').split(',').map(p => p.trim().toUpperCase()).filter(Boolean);
+        if (!tripProfiles.length) return null;
+        const now = new Date();
+        let activeProfiles = getCodesForCalendarDay(now, entry?.lineName).flatMap(p => String(p).split(',')).map(p => p.trim().toUpperCase());
+        if (Number(entry?.DayOffset) > 0 && now.getHours() < earlyMorningThresholdHours) {
+            const yesterday = new Date(now);
+            yesterday.setDate(yesterday.getDate() - 1);
+            const previousProfiles = getCodesForCalendarDay(yesterday, entry?.lineName).flatMap(p => String(p).split(',')).map(p => p.trim().toUpperCase());
+            if (tripProfiles.some(profile => previousProfiles.includes(profile))) activeProfiles = previousProfiles;
+        }
+        const matches = tripProfiles.filter(profile => activeProfiles.includes(profile));
+        for (const profile of matches) {
+            const rule = rules.find(item => String(item?.profile || '').trim().toUpperCase() === profile
+                && String(item?.runningNumber || '').trim().toUpperCase() === runningNumber);
+            if (rule && ['g1', 'g2', 'g3'].includes(rule.garage)) return rule.garage;
+        }
+        return null;
+    }
+
+    function getAssignedVehicle(blockId, routeName, runningNumber, entry) {
         if (!blockIdToFirstRoute.has(blockId) && routeName) {
             blockIdToFirstRoute.set(blockId, String(routeName || '').toUpperCase());
         }
@@ -1412,7 +1434,10 @@
         }
 
         const targetRunning = String(runningNumber || '').trim().toUpperCase();
-        const garage = parseFirebaseListOrMap(routeAlloc.garages).find(g => parseFirebaseListOrMap(g.runningNumbers).includes(targetRunning));
+        const profileGarage = getProfileGarageSlot(routeAlloc, targetRunning, entry);
+        const garage = profileGarage
+            ? routeAlloc.garages?.[profileGarage]
+            : parseFirebaseListOrMap(routeAlloc.garages).find(g => parseFirebaseListOrMap(g.runningNumbers).includes(targetRunning));
         // A garage with no vehicles at all falls back to Garage 1 (commonVehicles/rareVehicles)
         if (garage && (parseFirebaseListOrMap(garage.vehicles).length || parseFirebaseListOrMap(garage.rareVehicles).length)) {
             commonVehicles = parseFirebaseListOrMap(garage.vehicles);
@@ -1692,7 +1717,7 @@
                         assignedVehicle = { fleetNumber: busEntry.fleetNumber, registration: busEntry.vehicleReg };
                         serviceInstanceVehicleCache.set(blockId, assignedVehicle);
                     } else {
-                        assignedVehicle = getAssignedVehicle(blockId, trueLineName, busEntry.runningNumber); 
+                        assignedVehicle = getAssignedVehicle(blockId, trueLineName, busEntry.runningNumber, busEntry); 
                     }
                 }
                 
@@ -2497,6 +2522,8 @@
                     fleetNumber: entry.fleetNumber,
                     vehicleReg: entry.vehicleReg,
                     lineName: entry.lineName,
+                    OperatingProfile: entry.OperatingProfile,
+                    DayOffset: entry.DayOffset,
                     firstTime: timing.finalAdjustedSchedTime.getTime(),
                     curtailment: entry.curtailment,
                     destinationName: entry.destinationName
@@ -2520,7 +2547,7 @@
                 const assignedVehicle = getLiveAssignedVehicle(routeName, trip.runningNumber) ||
                     getSubVehicleForRunningNumber(routeName, trip.runningNumber) ||
                     serviceInstanceVehicleCache.get(blockId) ||
-                    (trip.fleetNumber && trip.fleetNumber !== 'N/A' ? { fleetNumber: trip.fleetNumber, registration: trip.vehicleReg } : getAssignedVehicle(blockId, routeName, trip.runningNumber));
+                    (trip.fleetNumber && trip.fleetNumber !== 'N/A' ? { fleetNumber: trip.fleetNumber, registration: trip.vehicleReg } : getAssignedVehicle(blockId, routeName, trip.runningNumber, trip));
 
                 curtailedEntries.push({
                     fleetNumber: assignedVehicle?.fleetNumber || 'N/A',
@@ -2543,7 +2570,7 @@
                         const assignedVehicle = getLiveAssignedVehicle(routeName, trip.runningNumber) ||
                             getSubVehicleForRunningNumber(routeName, trip.runningNumber) ||
                             serviceInstanceVehicleCache.get(blockId) ||
-                            (trip.fleetNumber && trip.fleetNumber !== 'N/A' ? { fleetNumber: trip.fleetNumber, registration: trip.vehicleReg } : getAssignedVehicle(blockId, routeName, trip.runningNumber));
+                            (trip.fleetNumber && trip.fleetNumber !== 'N/A' ? { fleetNumber: trip.fleetNumber, registration: trip.vehicleReg } : getAssignedVehicle(blockId, routeName, trip.runningNumber, trip));
 
                         curtailedEntries.push({
                             fleetNumber: assignedVehicle?.fleetNumber || 'N/A',
@@ -2651,7 +2678,7 @@
                 const assignedVehicle = getLiveAssignedVehicle(currentRouteFilter, runningNumber) ||
                     getSubVehicleForRunningNumber(currentRouteFilter, runningNumber) ||
                     serviceInstanceVehicleCache.get(blockId) ||
-                    (entry.fleetNumber && entry.fleetNumber !== 'N/A' ? { fleetNumber: entry.fleetNumber, registration: entry.vehicleReg } : getAssignedVehicle(blockId, currentRouteFilter, runningNumber));
+                    (entry.fleetNumber && entry.fleetNumber !== 'N/A' ? { fleetNumber: entry.fleetNumber, registration: entry.vehicleReg } : getAssignedVehicle(blockId, currentRouteFilter, runningNumber, entry));
 
                 const fleet = String(assignedVehicle?.fleetNumber || entry.fleetNumber || 'N/A').trim();
                 const registration = normalizeRegistration(assignedVehicle?.registration || entry.vehicleReg || '---');
